@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import { useGT } from "gt-react";
+import { T, Var, useGT } from "gt-react";
 import * as Schema from "effect/Schema";
 import {
   useEffect,
@@ -18,7 +18,14 @@ import {
   threadUndoClaimsShortcut,
   undoLatestThreadAction,
 } from "../hooks/showThreadUndoNotice";
-import { getLocalStorageItem, removeLocalStorageItem } from "../hooks/useLocalStorage";
+import { Columns3Icon } from "lucide-react";
+import { Button } from "./ui/button";
+import { DesktopThreadBoard } from "./DesktopThreadBoard";
+import {
+  useLocalStorage,
+  getLocalStorageItem,
+  removeLocalStorageItem,
+} from "../hooks/useLocalStorage";
 import {
   isRichTextBoldShortcut,
   isSidebarToggleShortcut,
@@ -322,7 +329,13 @@ function registerAppShellCommands(router: AnyRouter, shellElement: Element): () 
   };
 }
 
-function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
+function SidebarControl({
+  showSidebar,
+  returnToBoard,
+}: {
+  readonly showSidebar: boolean;
+  returnToBoard: boolean;
+}) {
   const gt = useGT();
   const router = useRouter();
   const usagePageOpen = useLocation({ select: (location) => location.pathname === "/usage" });
@@ -402,6 +415,27 @@ function SidebarControl({ showSidebar }: { readonly showSidebar: boolean }) {
       )}
       data-sidebar-control=""
     >
+      {returnToBoard && (
+        <SharedTooltipTrigger
+          label={
+            <T>
+              Back to <Var>{gt`Task board`}</Var>
+            </T>
+          }
+          side="bottom"
+          render={
+            <Button
+              className="pointer-events-auto [-webkit-app-region:no-drag]"
+              variant="ghost"
+              size="icon"
+              aria-label={gt`Task board`}
+              onClick={() => router.navigate({ to: "/" })}
+            />
+          }
+        >
+          <Columns3Icon />
+        </SharedTooltipTrigger>
+      )}
       {showSidebar ? (
         <SharedTooltipTrigger
           render={
@@ -480,7 +514,27 @@ export function AppSidebarLayout({
   } as CSSProperties;
   const threadsLabel = gt`Threads`;
   const sidebarArea = workspaceAreaProps("sidebar", 0, threadsLabel);
-  const threadSidebar = <ThreadSidebar routeReveal={sidebarRouteReveal} />;
+  const router = useRouter();
+  const [preferBoard, setPreferBoard] = useLocalStorage(
+    "t3:desktop:board-mode",
+    false,
+    Schema.Boolean,
+  );
+  const boardMode = isElectron && showSidebar && preferBoard;
+  const boardHome = boardMode && renderedPathname === "/";
+  const threadSidebar = (
+    <ThreadSidebar
+      routeReveal={sidebarRouteReveal}
+      {...(isElectron
+        ? {
+            onOpenBoard: () => {
+              setPreferBoard(true);
+              void router.navigate({ to: "/" });
+            },
+          }
+        : {})}
+    />
+  );
 
   return (
     <PanelAnimationSuppressionProvider value={panelAnimationsSuppressed}>
@@ -488,10 +542,12 @@ export function AppSidebarLayout({
         className="h-dvh! min-h-0!"
         data-panel-animations={routePanelAnimationsActive ? "true" : "false"}
         data-window-fullscreen={isWindowFullscreen ? "" : undefined}
-        storageKey="chat_thread_sidebar_open"
+        key={boardMode ? "board" : "sidebar"}
+        defaultOpen={!boardMode}
+        {...(boardMode ? {} : { storageKey: "chat_thread_sidebar_open" })}
         style={sidebarProviderStyle}
       >
-        {showSidebar ? (
+        {showSidebar && !boardMode ? (
           <>
             <SidebarBrandWidthProbe isElectron={isElectron} onWidthChange={setBrandWidth} />
             <Sidebar
@@ -518,10 +574,13 @@ export function AppSidebarLayout({
             </Sidebar>
           </>
         ) : null}
-        {children}
+        {boardHome ? <DesktopThreadBoard onExit={() => setPreferBoard(false)} /> : children}
         <BackgroundThreadAnnouncer />
         <RecentThreadSwitcher />
-        <SidebarControl showSidebar={showSidebar} />
+        <SidebarControl
+          showSidebar={showSidebar && !boardMode}
+          returnToBoard={boardMode && !boardHome}
+        />
         {isElectron ? <HistorySwipeNavigation /> : null}
       </SidebarProvider>
     </PanelAnimationSuppressionProvider>
