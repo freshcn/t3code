@@ -1,5 +1,5 @@
 import { useGT } from "gt-react";
-import { SearchIcon, SquarePenIcon, XIcon } from "lucide-react";
+import { Columns3Icon, SearchIcon, SquarePenIcon, XIcon } from "lucide-react";
 import {
   type ComponentProps,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -23,6 +23,7 @@ import {
 export interface SidebarThreadHeaderProps {
   hasProjects: boolean;
   projectScope: ReactNode;
+  onOpenBoard?: (() => void) | undefined;
   onNewThread: (event: ReactMouseEvent) => void;
   newThreadDisabled: boolean;
   newThreadShortcutLabel: string | null | undefined;
@@ -42,6 +43,7 @@ export interface SidebarThreadHeaderProps {
 export function SidebarThreadHeader({
   hasProjects,
   projectScope,
+  onOpenBoard,
   onNewThread,
   newThreadDisabled,
   newThreadShortcutLabel,
@@ -94,6 +96,11 @@ export function SidebarThreadHeader({
       </div>
       <div className="flex shrink-0 items-center">
         {hasProjects ? projectScope : null}
+        {onOpenBoard && (
+          <SidebarHeaderIconButton label={gt`Task board`} onClick={onOpenBoard}>
+            <Columns3Icon />
+          </SidebarHeaderIconButton>
+        )}
         <SidebarHeaderIconButton
           label={gt`New thread`}
           tooltip={

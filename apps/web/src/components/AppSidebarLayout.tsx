@@ -20,7 +20,6 @@ import {
 } from "../hooks/showThreadUndoNotice";
 import { Columns3Icon } from "lucide-react";
 import { Button } from "./ui/button";
-import { DesktopThreadBoard } from "./DesktopThreadBoard";
 import {
   useLocalStorage,
   getLocalStorageItem,
@@ -515,6 +514,7 @@ export function AppSidebarLayout({
   const threadsLabel = gt`Threads`;
   const sidebarArea = workspaceAreaProps("sidebar", 0, threadsLabel);
   const router = useRouter();
+  const [boardQuery, setBoardQuery] = useState("");
   const [preferBoard, setPreferBoard] = useLocalStorage(
     "t3:desktop:board-mode",
     false,
@@ -525,6 +525,18 @@ export function AppSidebarLayout({
   const threadSidebar = (
     <ThreadSidebar
       routeReveal={sidebarRouteReveal}
+      board={
+        boardHome
+          ? {
+              query: boardQuery,
+              onQueryChange: setBoardQuery,
+              onExit: () => {
+                setBoardQuery("");
+                setPreferBoard(false);
+              },
+            }
+          : null
+      }
       {...(isElectron
         ? {
             onOpenBoard: () => {
@@ -574,7 +586,7 @@ export function AppSidebarLayout({
             </Sidebar>
           </>
         ) : null}
-        {boardHome ? <DesktopThreadBoard onExit={() => setPreferBoard(false)} /> : children}
+        {boardHome ? threadSidebar : children}
         <BackgroundThreadAnnouncer />
         <RecentThreadSwitcher />
         <SidebarControl
