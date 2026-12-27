@@ -50,7 +50,7 @@ export const BoardFilters = Schema.Struct({
 });
 export const allBoardThreads: typeof BoardFilters.Type = { environment: "", project: "" };
 
-export function boardStatus(
+function boardStatus(
   thread: EnvironmentThreadShell,
   lastVisitedAt: string | undefined,
   now: string,
