@@ -1,5 +1,12 @@
 # T3 Code
 
+## freshcn/t3code 分支规则
+
+- `main` 和 `origin/main` 只跟踪官方 `upstream/main`，只允许快进同步。若分支已分叉，停止同步并报告差异。
+- 所有自定义功能（包括桌面任务看板）只在 `feature/desktop-task-board` 上开发、提交和推送。修改前和提交前用 `git branch --show-current` 确认当前分支。推送前核对目标为 `origin/feature/desktop-task-board`。
+- 同步官方更新时，先从 `upstream/main` 快进更新 `main`，再切换到 `feature/desktop-task-board`，将 `main` 合入该分支。在功能分支解决冲突并验证。
+- 禁止将功能分支合并回 `main`，也禁止通过 cherry-pick、直接提交或强制推送把自定义改动带入 `main`。
+
 T3 Code is a minimal GUI for coding agents. A Node WebSocket server wraps provider CLIs and agents (Codex, Claude Code, Cursor, Grok, OpenCode, Antigravity, Kiro, Pi, Muse Code, fx, GitHub Copilot) and serves web, desktop, and mobile clients.
 
 You can think of T3 Code as an open source "bring-your-own-subscription" alternative to apps like Claude Desktop, Codex App, Cursor Glass and Conductor.
