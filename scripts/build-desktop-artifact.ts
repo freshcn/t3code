@@ -2959,12 +2959,11 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   wslRuntimeBundled = false,
   arch?: typeof BuildArch.Type,
   officeUnpack: readonly string[] = [],
-  localMac = false,
 ) {
   const buildConfig: Record<string, unknown> = {
     afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
     appId: DESKTOP_APP_ID,
-    productName: localMac ? "T3 Code" : resolveDesktopProductName(version),
+    productName: resolveDesktopProductName(version),
     artifactName: "T3-Code-${version}-${arch}.${ext}",
     electronLanguages: [...DESKTOP_ELECTRON_LANGUAGES],
     // runAsNode stays on: the app starts its server, helpers and the `t3` shim by running this
@@ -3087,7 +3086,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   if (platform === "mac" && target === "dmg") {
     buildConfig.dmg = {
       // Finder caches DMG backgrounds by volume name; give each installer its own.
-      title: `${localMac ? "T3 Code" : resolveDesktopProductName(version)} ${version} Installer`,
+      title: `${resolveDesktopProductName(version)} ${version} Installer`,
       background: `dmg/dmg-background-${updateChannel}.png`,
       window: {
         width: 640,
@@ -4016,8 +4015,6 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
 
   const appVersion =
     options.version ?? resolveTaggedSourceVersion(repoRoot, serverPackageJson.version);
-  const localMac =
-    options.platform === "mac" && !options.signed && /^.+-preview\.\d{8}\.\d+$/.test(appVersion);
   const iconAssets = resolveDesktopBuildIconAssets(appVersion);
   const commitHash = yield* resolveGitCommitHash(repoRoot);
   const mkdir = options.keepStage ? fs.makeTempDirectory : fs.makeTempDirectoryScoped;
@@ -4120,13 +4117,14 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
 
   yield* Effect.log("[desktop-artifact] Staging release app...");
   yield* fs.copy(distDirs.desktopDist, path.join(stageAppDir, "apps/desktop/dist-electron"));
-  if (localMac) {
+  if (
+    options.platform === "mac" &&
+    !options.signed &&
+    /^.+-preview\.\d{8}\.\d+$/.test(appVersion)
+  ) {
     const boot = path.join(stageAppDir, "apps/desktop/dist-electron/boot.cjs");
     const source = yield* fs.readFileString(boot);
-    yield* fs.writeFileString(
-      boot,
-      `process.env.T3CODE_LOCAL_MAC = "1";\nprocess.env.T3CODE_DISABLE_AUTO_UPDATE = "1";\n${source}`,
-    );
+    yield* fs.writeFileString(boot, `process.env.T3CODE_DISABLE_AUTO_UPDATE = "1";\n${source}`);
   }
   yield* fs.copy(distDirs.desktopResources, stageResourcesDir);
   if (options.platform === "linux") {
@@ -4284,7 +4282,6 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime }),
       options.arch,
       options.platform === "mac" ? yield* macOfficeUnpackPatterns(repoRoot, stageAppDir) : [],
-      localMac,
     ),
     dependencies: stageDependencies,
     devDependencies: {

@@ -6,7 +6,7 @@
 - 所有自定义功能（包括桌面任务看板）只在 `feature/desktop-task-board` 上开发、提交和推送。修改前和提交前用 `git branch --show-current` 确认当前分支。推送前核对目标为 `origin/feature/desktop-task-board`。
 - 同步官方更新时，先从 `upstream/main` 快进更新 `main`，再切换到 `feature/desktop-task-board`，将 `main` 合入该分支。在功能分支解决冲突并验证。
 - 禁止将功能分支合并回 `main`，也禁止通过 cherry-pick、直接提交或强制推送把自定义改动带入 `main`。
-- 本分支的应用名、菜单栏和关于窗口统一使用 `T3 Code`，安装到 `/Applications/T3 Code.app`。安装包从构建到交付都要在文件名中保留应用的完整版本号，包括预发布后缀。macOS 使用 `T3-Code-${version}-${arch}.dmg`，例如 `T3-Code-0.1.18-preview.20261228.1-arm64.dmg`。复制到下载目录时保留该文件名，交付前核对版本号与包内的 `CFBundleShortVersionString` 一致。
+- 应用名称、菜单栏、关于窗口、安装器标题和安装包文件名均直接沿用 `main` 的默认命名，不额外覆盖或重命名。交付时保留文件名中的完整版本号，核对其与包内的 `CFBundleShortVersionString` 一致。
 - 本地 macOS 看板版沿用官方 Beta 的会话库和客户端配置目录，使用 `T3CODE_DESKTOP_VERSION=0.1.18-preview.20261228.3 vp run dist:desktop:dmg:arm64` 打包时按实际版本、日期和序号更新版本号。保留默认的 `~/.t3` 和 `t3code-v2`，不要改到 `~/.t3-board` 或 `t3code-board`。看板直接展示侧栏的会话，列配置单独保存在客户端。
 
 T3 Code is a minimal GUI for coding agents. A Node WebSocket server wraps provider CLIs and agents (Codex, Claude Code, Cursor, Grok, OpenCode, Antigravity, Kiro, Pi, Muse Code, fx, GitHub Copilot) and serves web, desktop, and mobile clients.
