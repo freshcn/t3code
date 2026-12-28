@@ -16,7 +16,6 @@ import {
   PanelLeftIcon,
   PlusIcon,
   Trash2Icon,
-  ArrowRightLeftIcon,
 } from "lucide-react";
 import {
   emptyRule,
@@ -701,76 +700,43 @@ export function DesktopThreadBoard({
                       dragging.current = null;
                       setOver(null);
                     }}
-                    className={`flex items-start gap-1 rounded-lg border p-1 shadow-xs ${running ? "border-success/50 bg-success/10" : "bg-background"}`}
+                    className={`min-w-0 rounded-lg border p-1 shadow-xs ${running ? "border-success/50 bg-success/10" : "bg-background"}`}
                   >
-                    <div className="min-w-0 flex-1">
-                      <ul>
-                        <SidebarThreadRow
-                          {...row}
-                          onThreadClick={
-                            match
-                              ? (event, ref) => {
-                                  row.onThreadClick(event, ref);
-                                  if (!event.defaultPrevented)
-                                    openThreadFindOnQuery(
-                                      key,
-                                      findForMessageMatch(match, searchQuery),
-                                    );
-                                }
-                              : row.onThreadClick
-                          }
-                        />
-                      </ul>
-                      {match && (
-                        <button
-                          type="button"
-                          className="block w-full px-2 text-start"
-                          onClick={() => {
-                            row.onThreadActivate(threadRef);
-                            openThreadFindOnQuery(key, findForMessageMatch(match, searchQuery));
+                    <ul>
+                      <SidebarThreadRow
+                        {...row}
+                        onThreadClick={
+                          match
+                            ? (event, ref) => {
+                                row.onThreadClick(event, ref);
+                                if (!event.defaultPrevented)
+                                  openThreadFindOnQuery(
+                                    key,
+                                    findForMessageMatch(match, searchQuery),
+                                  );
+                              }
+                            : row.onThreadClick
+                        }
+                      />
+                    </ul>
+                    {match && (
+                      <button
+                        type="button"
+                        className="block w-full px-2 text-start"
+                        onClick={() => {
+                          row.onThreadActivate(threadRef);
+                          openThreadFindOnQuery(key, findForMessageMatch(match, searchQuery));
+                        }}
+                      >
+                        <ThreadSearchMatchExcerpt
+                          match={{
+                            source: match.source,
+                            snippet: match.snippet,
+                            query: searchQuery,
                           }}
-                        >
-                          <ThreadSearchMatchExcerpt
-                            match={{
-                              source: match.source,
-                              snippet: match.snippet,
-                              query: searchQuery,
-                            }}
-                          />
-                        </button>
-                      )}
-                    </div>
-                    <div className="shrink-0">
-                      {columns.length > 1 && (
-                        <Menu>
-                          <MenuTrigger
-                            render={
-                              <Button
-                                variant="ghost-muted"
-                                size="icon-sm"
-                                aria-label={gt`Move to column`}
-                                title={gt`Move to column`}
-                              />
-                            }
-                          >
-                            <ArrowRightLeftIcon />
-                          </MenuTrigger>
-                          <MenuPopup>
-                            {columns.map(
-                              (target) =>
-                                target.index !== index && (
-                                  <MenuItem
-                                    key={target.index}
-                                    onClick={() => save((b) => moveCard(b, key, target.index))}
-                                  >
-                                    {target.name}
-                                  </MenuItem>
-                                ),
-                            )}
-                          </MenuPopup>
-                        </Menu>
-                      )}
-                    </div>
+                        />
+                      </button>
+                    )}
                   </article>
                 );
               })}
