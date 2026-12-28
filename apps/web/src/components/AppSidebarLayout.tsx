@@ -12,6 +12,7 @@ import { useLocation, useMatches, useRouter, type AnyRouter } from "@tanstack/re
 
 import { moveWorkspaceFocus, workspaceAreaProps } from "../lib/workspaceFocus";
 import { isCommandPaletteOpen } from "../commandPaletteBus";
+import { BoardWorkflow } from "./BoardWorkflow";
 import { isElectron } from "../env";
 import {
   releaseThreadUndoShortcut,
@@ -550,6 +551,7 @@ export function AppSidebarLayout({
 
   return (
     <PanelAnimationSuppressionProvider value={panelAnimationsSuppressed}>
+      {isElectron && <BoardWorkflow />}
       <SidebarProvider
         className="h-dvh! min-h-0!"
         data-panel-animations={routePanelAnimationsActive ? "true" : "false"}

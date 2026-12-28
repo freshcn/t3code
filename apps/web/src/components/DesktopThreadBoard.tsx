@@ -1,6 +1,10 @@
 import { useState, useRef, type ComponentProps } from "react";
 import { T, useGT } from "gt-react";
 import {
+  Columns2Icon,
+  Rows2Icon,
+  GripVerticalIcon,
+  WorkflowIcon,
   SearchIcon,
   XIcon,
   ListFilterIcon,
@@ -15,6 +19,9 @@ import {
   ArrowRightLeftIcon,
 } from "lucide-react";
 import {
+  emptyRule,
+  setColumnRule,
+  type ColumnRule,
   boardStatuses,
   defaultBoardStatuses,
   type BoardStatus,
@@ -24,6 +31,7 @@ import {
   boardColumns,
   initialBoard,
   moveCard,
+  reorderColumn,
   editColumn,
 } from "@t3tools/client-runtime/thread-board";
 import { contextMenuSourceOf } from "../contextMenuSource";
@@ -31,6 +39,17 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { openCommandPalette } from "../commandPaletteBus";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { textDirection } from "../textDirection";
+import { boardKey } from "./BoardWorkflow";
+import { Textarea } from "./ui/textarea";
+import {
+  Dialog,
+  DialogPopup,
+  DialogTitle,
+  DialogHeader,
+  DialogDescription,
+  DialogPanel,
+  DialogFooter,
+} from "./ui/dialog";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { InputGroup, InputGroupInput, InputGroupAddon } from "./ui/input-group";
@@ -197,7 +216,7 @@ export function DesktopThreadBoard({
     ),
   );
   const gt = useGT();
-  const [board, save] = useLocalStorage("t3:desktop:thread-board:v1", initialBoard, ThreadBoard);
+  const [board, save] = useLocalStorage(boardKey, initialBoard, ThreadBoard);
   const visited = useUiStateStore((s) => s.threadLastVisitedAtById);
   const now = new Date(useSnoozeWakeClock(threads)).toISOString();
   const selected = new Set<BoardStatus>(filters.statuses ?? defaultBoardStatuses);
@@ -256,11 +275,92 @@ export function DesktopThreadBoard({
   const failed = useOlderSettledShelfGrowth(shelf, settled.filter(shelf.isListed));
   const unloaded = searching ? 0 : shelf.unloadedCount(threads);
   const updateStatuses = (statuses: readonly BoardStatus[]) => setFilters({ ...filters, statuses });
-  const dragging = useRef<string | null>(null);
+  const dragging = useRef<string | number | null>(null);
   const [over, setOver] = useState<number | null>(null);
+  const [workflow, setWorkflow] = useState<{ index: number; rule: ColumnRule } | null>(null);
+  const workflowColumn = columns.find((c) => c.index === workflow?.index);
   const [editing, setEditing] = useState<number | null>(null);
   return (
     <main className="flex h-dvh min-w-0 flex-1 flex-col bg-background">
+      {workflow && workflowColumn && (
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setWorkflow(null);
+          }}
+        >
+          <DialogPopup>
+            <DialogHeader>
+              <DialogTitle>
+                {gt`Column workflow`} · {workflowColumn.name}
+              </DialogTitle>
+              <DialogDescription>{gt`On entry, send the prompt in this thread. Its model checks the condition in a separate turn. Leave either field blank to skip it.`}</DialogDescription>
+            </DialogHeader>
+            <DialogPanel>
+              <div className="grid gap-4 text-sm">
+                {(["prompt", "condition"] as const).map((field) => (
+                  <label key={field} className="grid gap-2">
+                    {field === "prompt" ? gt`Entry prompt` : gt`AI success condition`}
+                    <Textarea
+                      rows={3}
+                      value={workflow.rule[field]}
+                      onChange={(e) =>
+                        setWorkflow({
+                          ...workflow,
+                          rule: { ...workflow.rule, [field]: e.target.value },
+                        })
+                      }
+                    />
+                  </label>
+                ))}
+                <div className="grid grid-cols-2 gap-3">
+                  {(["pass", "fail"] as const).map((field) => (
+                    <label key={field} className="grid min-w-0 gap-2">
+                      {field === "pass" ? gt`On success` : gt`On failure`}
+                      <select
+                        className="w-full rounded-md border bg-background p-2 disabled:opacity-50"
+                        disabled={!workflow.rule.condition.trim()}
+                        value={workflow.rule[field]}
+                        onChange={(e) =>
+                          setWorkflow({
+                            ...workflow,
+                            rule: { ...workflow.rule, [field]: Number(e.target.value) },
+                          })
+                        }
+                      >
+                        <option value={-1}>{gt`Stay in this column`}</option>
+                        {columns
+                          .filter((c) => c.index !== workflow.index)
+                          .map((c) => (
+                            <option key={c.index} value={c.index}>
+                              {c.name}
+                            </option>
+                          ))}
+                      </select>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            </DialogPanel>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setWorkflow(null)}>{gt`Cancel`}</Button>
+              <Button
+                onClick={() => {
+                  const { index, rule } = workflow;
+                  save((b) =>
+                    setColumnRule(b, index, {
+                      ...rule,
+                      prompt: rule.prompt.trim(),
+                      condition: rule.condition.trim(),
+                    }),
+                  );
+                  setWorkflow(null);
+                }}
+              >{gt`Save`}</Button>
+            </DialogFooter>
+          </DialogPopup>
+        </Dialog>
+      )}
       <div className="flex min-h-(--workspace-topbar-height) flex-wrap items-center gap-3 border-b ps-(--workspace-controls-left) pe-5 py-2 [-webkit-app-region:drag] [&_button]:[-webkit-app-region:no-drag]">
         <Button
           variant="ghost-muted"
@@ -273,6 +373,25 @@ export function DesktopThreadBoard({
         </Button>
         <h1 className="text-sm font-semibold">{gt`Task board`}</h1>
         <div className="flex-1" />
+        <div className="flex gap-0.5 rounded-lg border p-0.5">
+          {([false, true] as const).map((vertical) => {
+            const label = vertical ? gt`Vertical view` : gt`Horizontal view`;
+            const active = Boolean(board.vertical) === vertical;
+            return (
+              <Button
+                key={label}
+                size="icon-sm"
+                variant={active ? "default" : "ghost-muted"}
+                title={label}
+                aria-label={label}
+                aria-pressed={active}
+                onClick={() => save((b) => ({ ...b, vertical }))}
+              >
+                {vertical ? <Rows2Icon /> : <Columns2Icon />}
+              </Button>
+            );
+          })}
+        </div>
         <Button
           size="compact"
           onClick={() =>
@@ -429,27 +548,57 @@ export function DesktopThreadBoard({
           </span>
         )}
       </div>
-      <div className="flex min-h-0 flex-1 gap-3 overflow-x-auto p-4">
-        {columns.map(({ name, index, cards }) => (
+      <div
+        className={`flex min-h-0 flex-1 gap-3 p-4 ${board.vertical ? "flex-col overflow-y-auto" : "overflow-x-auto"}`}
+      >
+        {columns.map(({ name, index, cards }, position) => (
           <section
             key={index}
-            className={`flex min-w-60 flex-1 flex-col rounded-xl border p-2 ${over === index ? "border-primary bg-primary/5" : "border-border bg-muted/50"}`}
+            className={`flex flex-col rounded-xl border p-2 ${board.vertical ? "shrink-0" : "min-w-60 flex-1"} ${over === index ? "border-primary bg-primary/5" : "border-border bg-muted/50"}`}
             onDragOver={(e) => {
-              if (dragging.current) {
+              if (dragging.current !== null) {
                 e.preventDefault();
                 setOver(index);
               }
             }}
             onDrop={(e) => {
               const key = dragging.current;
-              if (key) {
+              if (key !== null) {
                 e.preventDefault();
-                save((b) => moveCard(b, key, index));
+                dragging.current = null;
+                save((b) =>
+                  typeof key === "number" ? reorderColumn(b, key, index) : moveCard(b, key, index),
+                );
               }
               setOver(null);
             }}
           >
             <div className="mb-2 flex items-center gap-2">
+              <button
+                type="button"
+                className="cursor-grab rounded p-1 text-muted-foreground hover:bg-accent active:cursor-grabbing"
+                draggable
+                aria-label={gt`Drag to reorder columns`}
+                onDragStart={(e) => {
+                  dragging.current = index;
+                  e.dataTransfer.setData("application/x-t3-board-column", String(index));
+                  e.dataTransfer.effectAllowed = "move";
+                }}
+                onDragEnd={() => {
+                  dragging.current = null;
+                  setOver(null);
+                }}
+                onKeyDown={(e) => {
+                  const previous = board.vertical ? "ArrowUp" : "ArrowLeft";
+                  const next = board.vertical ? "ArrowDown" : "ArrowRight";
+                  if (e.key !== previous && e.key !== next) return;
+                  e.preventDefault();
+                  const target = columns[position + (e.key === previous ? -1 : 1)];
+                  if (target) save((b) => reorderColumn(b, index, target.index));
+                }}
+              >
+                <GripVerticalIcon className="size-4 pointer-events-none" />
+              </button>
               <div className="min-w-0 flex-1">
                 {editing === index ? (
                   <Input
@@ -474,11 +623,14 @@ export function DesktopThreadBoard({
                     }}
                   />
                 ) : (
-                  <h2 className="truncate ps-2 text-sm font-medium" dir={textDirection(name)}>
+                  <h2 className="truncate text-sm font-medium" dir={textDirection(name)}>
                     {name}
                   </h2>
                 )}
               </div>
+              {board.rules?.[index] && (
+                <WorkflowIcon className="size-4 text-primary" aria-label={gt`Column workflow`} />
+              )}
               <span className="text-xs text-muted-foreground tabular-nums">{cards.length}</span>
               <Menu>
                 <MenuTrigger
@@ -487,6 +639,12 @@ export function DesktopThreadBoard({
                   <EllipsisIcon />
                 </MenuTrigger>
                 <MenuPopup align="end" finalFocus={editing === index ? false : undefined}>
+                  <MenuItem
+                    onClick={() => setWorkflow({ index, rule: board.rules?.[index] ?? emptyRule })}
+                  >
+                    <WorkflowIcon />
+                    {gt`Column workflow`}
+                  </MenuItem>
                   <MenuItem onClick={() => setEditing(index)}>
                     <PencilIcon />
                     <T>Edit</T>
@@ -503,7 +661,13 @@ export function DesktopThreadBoard({
                 </MenuPopup>
               </Menu>
             </div>
-            <div className="min-h-0 flex-1 space-y-2 overflow-y-auto">
+            <div
+              className={
+                board.vertical
+                  ? "grid grid-cols-[repeat(auto-fill,minmax(min(100%,20rem),1fr))] gap-2"
+                  : "min-h-0 flex-1 space-y-2 overflow-y-auto"
+              }
+            >
               {cards.map(({ key, thread, running }) => {
                 const row = getRowProps(thread);
                 const threadRef = scopeThreadRef(thread.environmentId, thread.id);

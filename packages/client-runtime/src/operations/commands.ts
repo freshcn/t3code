@@ -500,6 +500,31 @@ const getProjection = (
     ...options,
   });
 
+export const readBoardAnswer = Effect.fn("EnvironmentCommands.readBoardAnswer")(function* (input: {
+  threadId: ThreadId;
+  runId: RunId;
+  messageId: string;
+  answerId: MessageId | null;
+  judge: boolean;
+}) {
+  const { runs, messages } = yield* getProjection(input.threadId, {
+    fields: input.judge ? ["runs", "messages"] : ["runs"],
+  });
+  if (!runs.some((run) => run.id === input.runId && run.userMessageId === input.messageId))
+    return null;
+  return (
+    messages
+      .findLast(
+        (message) =>
+          message.role === "assistant" &&
+          message.runId === input.runId &&
+          (input.answerId === null || message.id === input.answerId),
+      )
+      ?.text.trim()
+      .toUpperCase() ?? ""
+  );
+});
+
 // A dispatch uses the mode at commit time. Replaying after a lost reply could start a
 // new run under permissions another client raised, so recovery only reads the original run.
 export const confirmSideChatTurn = Effect.fn("EnvironmentCommands.confirmSideChatTurn")(
