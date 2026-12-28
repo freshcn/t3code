@@ -354,6 +354,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReactor.ts";
 import * as SourceControlDiscovery from "./sourceControl/SourceControlDiscovery.ts";
 import * as OtlpEndpointCheck from "./observability/OtlpEndpointCheck.ts";
+import { makeBoardEvaluation } from "./textGeneration/BoardEvaluation.ts";
 import * as TextGenerators from "./textGeneration/TextGenerators.ts";
 import * as SourceControlRepositoryService from "./sourceControl/SourceControlRepositoryService.ts";
 import * as SourceControlSignIn from "./sourceControl/SourceControlSignIn.ts";
@@ -3732,6 +3733,7 @@ const layerWsRpc = (
           return yield* mutateProjectWithClone(projectService, projectCloneTracker, mutation);
         });
 
+        const evaluateBoard = yield* makeBoardEvaluation;
         const handlers = RemainingWsRpcGroup.of({
           [WS_METHODS.issuesList]: (input) => issues.list(input),
           [WS_METHODS.issuesSummaries]: (input) => issues.summaries(input),
@@ -4499,6 +4501,7 @@ const layerWsRpc = (
           [WS_METHODS.serverRefreshUsageRates]: (_input) => usage.refreshRates,
           [WS_METHODS.serverGetWrappedHistory]: () => wrapped.read(),
           [WS_METHODS.serverCheckOtlpEndpoint]: (input) => otlpEndpointCheck.check(input),
+          [WS_METHODS.evaluateBoard]: (input) => evaluateBoard(input),
           [WS_METHODS.serverListTextGeneratorModels]: (input) => textGenerators.listModels(input),
           [WS_METHODS.serverPrepareTriage]: (input) => triage.prepare(input),
           [WS_METHODS.serverSignalProcess]: (input) => processDiagnostics.signal(input),

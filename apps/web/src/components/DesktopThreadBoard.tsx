@@ -1,6 +1,13 @@
-import { useState, useRef, type ComponentProps } from "react";
+import { resolveAdjacentThreadId } from "./Sidebar.logic";
+import { SidebarDraftBlock } from "./sidebar/SidebarDraftBlock";
+import { useComposerDraftStore } from "../composerDraftStore";
+import { useState, useRef, type DragEvent, type ComponentProps } from "react";
 import { T, useGT } from "gt-react";
 import {
+  ArrowUpIcon,
+  ArrowDownIcon,
+  PinIcon,
+  PinOffIcon,
   Columns2Icon,
   Rows2Icon,
   GripVerticalIcon,
@@ -15,6 +22,8 @@ import {
   PencilIcon,
   PanelLeftIcon,
   PlusIcon,
+  Columns3Icon,
+  SquarePenIcon,
   Trash2Icon,
 } from "lucide-react";
 import {
@@ -49,6 +58,9 @@ import {
   DialogPanel,
   DialogFooter,
 } from "./ui/dialog";
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
+import type { NewThreadHandler } from "../hooks/useHandleNewThread";
+import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { InputGroup, InputGroupInput, InputGroupAddon } from "./ui/input-group";
@@ -160,6 +172,8 @@ function statusPresentation(id: BoardStatus, gt: ReturnType<typeof useGT>) {
 }
 
 export type BoardControls = {
+  switcher: { pinned: boolean; setPinned: (value: boolean) => void } | null;
+  scrollPositions: Map<number, { left: number; top: number }>;
   onExit: () => void;
   query: string;
   onQueryChange: (value: string) => void;
@@ -167,12 +181,24 @@ export type BoardControls = {
 
 export function DesktopThreadBoard({
   onExit,
+  activeKey,
+  rowsRef,
+  onJump,
+  switcher,
+  scrollPositions,
   query,
   onQueryChange,
   lookups,
   visible,
   getRowProps,
+  handleNewThread,
+  draftProps,
 }: BoardControls & {
+  activeKey: string | null;
+  rowsRef: { current: readonly string[] };
+  onJump: (key: string) => void;
+  handleNewThread: NewThreadHandler;
+  draftProps: ComponentProps<typeof SidebarDraftBlock>;
   lookups: ReturnType<typeof useSidebarLookups>;
   visible: readonly EnvironmentThreadShell[];
   getRowProps: (thread: EnvironmentThreadShell) => ComponentProps<typeof SidebarThreadRow>;
@@ -216,6 +242,26 @@ export function DesktopThreadBoard({
   );
   const gt = useGT();
   const [board, save] = useLocalStorage(boardKey, initialBoard, ThreadBoard);
+  const addThread = (index: number) => {
+    const onPickThreadProject = async (ref: ScopedProjectRef) => {
+      const opened = await handleNewThread(ref);
+      if (opened)
+        save((b) => ({ ...b, draftColumns: { ...b.draftColumns, [opened.draftId]: index } }));
+    };
+    const choices = groups
+      .filter((group) => !project || group.projectKey === project)
+      .flatMap((group) =>
+        group.memberProjectRefs.filter((ref) => !environment || ref.environmentId === environment),
+      );
+    if (choices.length === 1) {
+      void onPickThreadProject(choices[0]!);
+      return;
+    }
+    openCommandPalette({
+      open: projects.length ? "new-thread-in" : "add-project",
+      onPickThreadProject,
+    });
+  };
   const visited = useUiStateStore((s) => s.threadLastVisitedAtById);
   const now = new Date(useSnoozeWakeClock(threads)).toISOString();
   const selected = new Set<BoardStatus>(filters.statuses ?? defaultBoardStatuses);
@@ -271,16 +317,240 @@ export function DesktopThreadBoard({
     now,
     visited,
   );
+  const sessions = useComposerDraftStore((store) => store.draftThreadsByThreadKey);
+  const drafts = searching
+    ? []
+    : draftProps.draftIds.filter((id) => {
+        const session = sessions[id];
+        return (
+          session &&
+          (!environment || session.environmentId === environment) &&
+          (!project ||
+            projectGroupByKey.get(`${session.environmentId}:${session.projectId}`) === project)
+        );
+      });
   const failed = useOlderSettledShelfGrowth(shelf, settled.filter(shelf.isListed));
   const unloaded = searching ? 0 : shelf.unloadedCount(threads);
   const updateStatuses = (statuses: readonly BoardStatus[]) => setFilters({ ...filters, statuses });
   const dragging = useRef<string | number | null>(null);
   const [over, setOver] = useState<number | null>(null);
+  const cardDrag = (key: string, renaming: boolean) => ({
+    draggable: !renaming,
+    onDragStart: (event: DragEvent) => {
+      dragging.current = key;
+      event.dataTransfer.setData("application/x-t3-board", key);
+      event.dataTransfer.effectAllowed = "move";
+    },
+    onDragEnd: () => {
+      dragging.current = null;
+      setOver(null);
+    },
+  });
+  const columnDrop = (index: number) => ({
+    onDragOver: (event: DragEvent) => {
+      if (dragging.current === null) return;
+      event.preventDefault();
+      setOver(index);
+    },
+    onDragLeave: (event: DragEvent) => {
+      if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))
+        return;
+      setOver((previous) => (previous === index ? null : previous));
+    },
+    onDrop: (event: DragEvent) => {
+      const key = dragging.current;
+      if (key === null) return;
+      event.preventDefault();
+      dragging.current = null;
+      setOver(null);
+      save((b) => {
+        if (typeof key === "number") return reorderColumn(b, key, index);
+        const next = moveCard(b, key, index);
+        return switcher && next !== b && next.collapsed?.includes(index)
+          ? { ...next, collapsed: next.collapsed.filter((i) => i !== index) }
+          : next;
+      });
+    },
+  });
   const [workflow, setWorkflow] = useState<{ index: number; rule: ColumnRule } | null>(null);
   const workflowColumn = columns.find((c) => c.index === workflow?.index);
   const [editing, setEditing] = useState<number | null>(null);
+  const searchField = (
+    <InputGroup>
+      <InputGroupAddon>
+        <SearchIcon aria-hidden />
+      </InputGroupAddon>
+      <InputGroupInput
+        ref={inputRef}
+        type="search"
+        nativeInput
+        size="compact"
+        placeholder={gt`Search threads`}
+        aria-label={gt`Search threads`}
+        value={query}
+        onChange={(event) => onQueryChange(event.currentTarget.value)}
+        onKeyDown={(event) => {
+          if (event.nativeEvent.isComposing) return;
+          if (event.key === "Escape" && query) {
+            event.preventDefault();
+            event.stopPropagation();
+            onQueryChange("");
+          }
+        }}
+      />
+      {query && (
+        <InputGroupAddon align="inline-end">
+          <Button
+            size="icon-micro"
+            variant="ghost-muted"
+            aria-label={gt`Clear thread search`}
+            onClick={() => {
+              onQueryChange("");
+              inputRef.current?.focus();
+            }}
+          >
+            <XIcon />
+          </Button>
+        </InputGroupAddon>
+      )}
+    </InputGroup>
+  );
+  const rowKeys = [
+    ...drafts.map((id) => `draft:${id}`),
+    ...columns.flatMap((c) => c.cards.map((card) => card.key)),
+  ];
+  const registerRows = () => {
+    rowsRef.current = rowKeys;
+  };
+  const [restoreScroll] = useState(() => (node: HTMLDivElement | null) => {
+    if (!node) return;
+    const index = Number(node.dataset.scrollIndex);
+    const stored = scrollPositions.get(index);
+    if (stored) node.scrollTo(stored.left, stored.top);
+    const remember = () =>
+      scrollPositions.set(index, { left: node.scrollLeft, top: node.scrollTop });
+    node.addEventListener("scroll", remember);
+    return () => node.removeEventListener("scroll", remember);
+  });
+  if (switcher) {
+    const pinLabel = switcher.pinned ? gt`Unpin sidebar` : gt`Pin sidebar`;
+    return (
+      <div ref={registerRows} className="flex min-h-0 flex-1 flex-col">
+        <div className="drag-region flex h-(--workspace-topbar-height) shrink-0 items-center justify-end gap-0.5 pe-2 [&_button]:[-webkit-app-region:no-drag]">
+          {(["previous", "next"] as const).map((direction) => {
+            const target = resolveAdjacentThreadId({
+              threadIds: rowKeys,
+              currentThreadId: activeKey,
+              direction,
+            });
+            const label = direction === "previous" ? gt`Previous thread` : gt`Next thread`;
+            return (
+              <Button
+                key={direction}
+                size="icon-xs"
+                variant="ghost-muted"
+                title={label}
+                aria-label={label}
+                disabled={!target}
+                onClick={() => {
+                  if (target) onJump(target);
+                }}
+              >
+                {direction === "previous" ? <ArrowUpIcon /> : <ArrowDownIcon />}
+              </Button>
+            );
+          })}
+          <Button
+            size="icon-xs"
+            variant="ghost-muted"
+            title={pinLabel}
+            aria-label={pinLabel}
+            aria-pressed={switcher.pinned}
+            onClick={() => switcher.setPinned(!switcher.pinned)}
+          >
+            {switcher.pinned ? <PinOffIcon /> : <PinIcon />}
+          </Button>
+        </div>
+        <div className="px-2 pb-2">{searchField}</div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
+          {searching && !rowKeys.length && (
+            <p role="status" className="px-2 py-3 text-xs text-muted-foreground">
+              {search.isPending
+                ? gt`Searching thread messages…`
+                : search.failed
+                  ? gt`Couldn't search thread messages`
+                  : gt`No threads found`}
+            </p>
+          )}
+          {columns.map(({ index, name, cards }, position) => {
+            const ids = position === 0 ? drafts : [];
+            const count = cards.length + ids.length;
+
+            const current =
+              cards.some((c) => c.key === activeKey) ||
+              ids.some((id) => `draft:${id}` === activeKey);
+            const collapsed =
+              count > 0 && !searching && !current && board.collapsed?.includes(index);
+            return (
+              <section
+                key={index}
+                {...columnDrop(index)}
+                className={`mb-2 rounded-lg ${over === index ? "bg-primary/10 ring-1 ring-primary/50" : ""}`}
+              >
+                <button
+                  type="button"
+                  aria-expanded={!collapsed}
+                  disabled={!count || current || searching}
+                  className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-2 text-xs font-medium text-muted-foreground enabled:hover:bg-accent"
+                  onClick={() =>
+                    save((b) => ({
+                      ...b,
+                      collapsed: collapsed
+                        ? b.collapsed?.filter((i) => i !== index)
+                        : [...(b.collapsed ?? []), index],
+                    }))
+                  }
+                >
+                  <ChevronDownIcon className={collapsed ? "size-3 -rotate-90" : "size-3"} />
+                  <span className="truncate">{name}</span>
+                  {board.rules?.[index] && (
+                    <WorkflowIcon
+                      className="size-3.5 shrink-0 text-primary"
+                      aria-label={gt`Column workflow`}
+                    />
+                  )}
+                  <span className="ms-auto tabular-nums">{count}</span>
+                </button>
+                {!count ? (
+                  <div className="rounded-md border border-dashed px-2 py-2 text-center text-xs text-muted-foreground">{gt`Drop a thread here`}</div>
+                ) : (
+                  !collapsed && (
+                    <div className="space-y-1">
+                      {ids.length > 0 && (
+                        <ul>
+                          <SidebarDraftBlock {...draftProps} draftIds={ids} hideDivider />
+                        </ul>
+                      )}
+                      {cards.map(({ key, thread }) => {
+                        const row = getRowProps(thread);
+                        return (
+                          <ul key={key} {...cardDrag(key, row.isRenaming)}>
+                            <SidebarThreadRow {...row} />
+                          </ul>
+                        );
+                      })}
+                    </div>
+                  )
+                )}
+              </section>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
   return (
-    <main className="flex h-dvh min-w-0 flex-1 flex-col bg-background">
+    <main ref={registerRows} className="flex h-dvh min-w-0 flex-1 flex-col bg-background">
       {workflow && workflowColumn && (
         <Dialog
           open
@@ -293,7 +563,7 @@ export function DesktopThreadBoard({
               <DialogTitle>
                 {gt`Column workflow`} · {workflowColumn.name}
               </DialogTitle>
-              <DialogDescription>{gt`On entry, send the prompt in this thread. Its model checks the condition in a separate turn. Leave either field blank to skip it.`}</DialogDescription>
+              <DialogDescription>{gt`The entry prompt includes the success condition. After each completed turn, the model checks it privately. If input is needed, the card waits here.`}</DialogDescription>
             </DialogHeader>
             <DialogPanel>
               <div className="grid gap-4 text-sm">
@@ -302,6 +572,7 @@ export function DesktopThreadBoard({
                     {field === "prompt" ? gt`Entry prompt` : gt`AI success condition`}
                     <Textarea
                       rows={3}
+                      maxLength={field === "condition" ? 16000 : undefined}
                       value={workflow.rule[field]}
                       onChange={(e) =>
                         setWorkflow({
@@ -391,67 +662,35 @@ export function DesktopThreadBoard({
             );
           })}
         </div>
+        <SharedTooltipTrigger
+          label={gt`Add column`}
+          side="bottom"
+          render={
+            <Button
+              size="icon-sm"
+              variant="ghost-muted"
+              aria-label={gt`Add column`}
+              onClick={() => {
+                setEditing(columns.length);
+                save((b) => editColumn(b, b.names.length, ""));
+              }}
+            />
+          }
+        >
+          <Columns3Icon />
+        </SharedTooltipTrigger>
         <Button
           size="compact"
           onClick={() =>
             openCommandPalette({ open: projects.length ? "new-thread-in" : "add-project" })
           }
         >
+          <SquarePenIcon />
           {projects.length ? gt`New thread` : gt`Add project`}
-        </Button>
-        <Button
-          size="compact"
-          variant="outline"
-          onClick={() => {
-            setEditing(columns.length);
-            save((b) => editColumn(b, b.names.length, ""));
-          }}
-        >
-          <PlusIcon />
-          {gt`Add column`}
         </Button>
       </div>
       <div className="flex flex-wrap items-center gap-2 px-4 pt-3">
-        <div className="w-64 max-w-full">
-          <InputGroup>
-            <InputGroupAddon>
-              <SearchIcon aria-hidden />
-            </InputGroupAddon>
-            <InputGroupInput
-              ref={inputRef}
-              type="search"
-              nativeInput
-              size="compact"
-              placeholder={gt`Search threads`}
-              aria-label={gt`Search threads`}
-              value={query}
-              onChange={(event) => onQueryChange(event.currentTarget.value)}
-              onKeyDown={(event) => {
-                if (event.nativeEvent.isComposing) return;
-                if (event.key === "Escape" && query) {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  onQueryChange("");
-                }
-              }}
-            />
-            {query && (
-              <InputGroupAddon align="inline-end">
-                <Button
-                  size="icon-micro"
-                  variant="ghost-muted"
-                  aria-label={gt`Clear thread search`}
-                  onClick={() => {
-                    onQueryChange("");
-                    inputRef.current?.focus();
-                  }}
-                >
-                  <XIcon />
-                </Button>
-              </InputGroupAddon>
-            )}
-          </InputGroup>
-        </div>
+        <div className="w-64 max-w-full">{searchField}</div>
         <BoardFilter
           project
           value={project}
@@ -537,7 +776,7 @@ export function DesktopThreadBoard({
                 : gt`Load more`}
           </Button>
         )}
-        {(!showSettled || !unloaded) && columns.every((c) => !c.cards.length) && (
+        {(!showSettled || !unloaded) && !drafts.length && columns.every((c) => !c.cards.length) && (
           <span role="status" className="text-xs text-muted-foreground">
             {search.isPending
               ? gt`Searching thread messages…`
@@ -548,29 +787,15 @@ export function DesktopThreadBoard({
         )}
       </div>
       <div
+        ref={restoreScroll}
+        data-scroll-index={-1}
         className={`flex min-h-0 flex-1 gap-3 p-4 ${board.vertical ? "flex-col overflow-y-auto" : "overflow-x-auto"}`}
       >
         {columns.map(({ name, index, cards }, position) => (
           <section
             key={index}
             className={`flex flex-col rounded-xl border p-2 ${board.vertical ? "shrink-0" : "min-w-60 flex-1"} ${over === index ? "border-primary bg-primary/5" : "border-border bg-muted/50"}`}
-            onDragOver={(e) => {
-              if (dragging.current !== null) {
-                e.preventDefault();
-                setOver(index);
-              }
-            }}
-            onDrop={(e) => {
-              const key = dragging.current;
-              if (key !== null) {
-                e.preventDefault();
-                dragging.current = null;
-                save((b) =>
-                  typeof key === "number" ? reorderColumn(b, key, index) : moveCard(b, key, index),
-                );
-              }
-              setOver(null);
-            }}
+            {...columnDrop(index)}
           >
             <div className="mb-2 flex items-center gap-2">
               <button
@@ -630,7 +855,22 @@ export function DesktopThreadBoard({
               {board.rules?.[index] && (
                 <WorkflowIcon className="size-4 text-primary" aria-label={gt`Column workflow`} />
               )}
-              <span className="text-xs text-muted-foreground tabular-nums">{cards.length}</span>
+              <span className="text-xs text-muted-foreground tabular-nums">
+                {cards.length + (position === 0 ? drafts.length : 0)}
+              </span>
+              <SharedTooltipTrigger
+                label={gt`Add thread`}
+                render={
+                  <Button
+                    size="icon-sm"
+                    variant="ghost-muted"
+                    aria-label={gt`Add thread`}
+                    onClick={() => addThread(index)}
+                  />
+                }
+              >
+                <PlusIcon />
+              </SharedTooltipTrigger>
               <Menu>
                 <MenuTrigger
                   render={<Button size="icon-sm" variant="ghost-muted" aria-label={gt`More`} />}
@@ -661,13 +901,23 @@ export function DesktopThreadBoard({
               </Menu>
             </div>
             <div
+              ref={restoreScroll}
+              data-scroll-index={index}
               className={
                 board.vertical
                   ? "grid grid-cols-[repeat(auto-fill,minmax(min(100%,20rem),1fr))] gap-2"
                   : "min-h-0 flex-1 space-y-2 overflow-y-auto"
               }
             >
+              {position === 0 &&
+                drafts.map((id) => (
+                  <ul key={id} className="min-w-0 rounded-lg border bg-background p-1 shadow-xs">
+                    <SidebarDraftBlock {...draftProps} draftIds={[id]} hideDivider />
+                  </ul>
+                ))}
               {cards.map(({ key, thread, running }) => {
+                const check = board.checks?.[key];
+                const waiting = thread.hasPendingUserInput || thread.hasActionableProposedPlan;
                 const row = getRowProps(thread);
                 const threadRef = scopeThreadRef(thread.environmentId, thread.id);
                 const match = contentMatches.has(thread)
@@ -681,7 +931,7 @@ export function DesktopThreadBoard({
                 return (
                   <article
                     key={key}
-                    draggable={!row.isRenaming}
+                    {...cardDrag(key, row.isRenaming)}
                     onContextMenu={(event) => {
                       if (event.defaultPrevented || row.isRenaming) return;
                       event.preventDefault();
@@ -690,15 +940,6 @@ export function DesktopThreadBoard({
                         { x: event.clientX, y: event.clientY },
                         contextMenuSourceOf(event),
                       );
-                    }}
-                    onDragStart={(e) => {
-                      dragging.current = key;
-                      e.dataTransfer.setData("application/x-t3-board", key);
-                      e.dataTransfer.effectAllowed = "move";
-                    }}
-                    onDragEnd={() => {
-                      dragging.current = null;
-                      setOver(null);
                     }}
                     className={`min-w-0 rounded-lg border p-1 shadow-xs ${running ? "border-success/50 bg-success/10" : "bg-background"}`}
                   >
@@ -719,6 +960,34 @@ export function DesktopThreadBoard({
                         }
                       />
                     </ul>
+                    {board.jobs?.[key] && (waiting || thread.hasPendingApprovals) ? (
+                      <p className="px-2 pb-1 text-xs text-muted-foreground">
+                        {thread.hasPendingApprovals
+                          ? gt`Waiting for approval`
+                          : gt`Waiting for your reply`}
+                      </p>
+                    ) : check &&
+                      (!board.jobs?.[key] ||
+                        (!running && check.runId === thread.latestRun?.runId)) ? (
+                      <p className="break-words px-2 pb-1 text-xs text-muted-foreground">
+                        <strong
+                          className={
+                            check.verdict === "FAIL"
+                              ? "text-destructive"
+                              : check.verdict === "PASS"
+                                ? "text-success"
+                                : ""
+                          }
+                        >
+                          {check.verdict === "FAIL"
+                            ? gt`Failed`
+                            : check.verdict === "PASS"
+                              ? gt`Passed`
+                              : gt`Waiting`}
+                        </strong>{" "}
+                        {check.reason}
+                      </p>
+                    ) : null}
                     {match && (
                       <button
                         type="button"

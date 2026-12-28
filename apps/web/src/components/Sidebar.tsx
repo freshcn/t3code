@@ -1022,6 +1022,11 @@ function readRouteThreadKey(router: AnyRouter): string | null {
   return ref === null ? null : scopedThreadKey(ref);
 }
 
+function useSidebarRowLayout() {
+  const stored = useClientSettings((settings) => settings.sidebarRowLayout);
+  return resolveSidebarRowLayout(stored);
+}
+
 export default function Sidebar({
   board,
   routeReveal,
@@ -1050,7 +1055,11 @@ export default function Sidebar({
   } = lookups;
   const delegatedUnderParent = useDelegatedUnderParent();
   const router = useRouter();
-  const { isMobile, setOpenMobile } = useSidebarMobile();
+  const { isMobile, setOpenMobile, setOpen } = useSidebarMobile();
+  const boardRows = useRef<readonly string[]>([]);
+  const closeSwitcher = () => {
+    if (board?.switcher && !board.switcher.pinned) setOpen(false);
+  };
   const composerRef = useComposerHandleContext();
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const confirmThreadDelete = useClientSettings((s) => s.confirmThreadDelete);
@@ -1128,7 +1137,7 @@ export default function Sidebar({
   );
   const folderRowsMultiline = useClientSettings((settings) => settings.boringSidebarMultilineRows);
   const groupTintEnabled = useClientSettings((settings) => settings.sidebarThreadGroupTint);
-  const storedRowLayout = useClientSettings((settings) => settings.sidebarRowLayout);
+  const rowLayout = useSidebarRowLayout();
   const newThreadContext = useHandleNewThread();
   // Row callbacks capture only the handler; the rest of the context changes with the route.
   const { handleNewThread } = newThreadContext;
@@ -1371,7 +1380,6 @@ export default function Sidebar({
   const stayOnRouteThread = (threadKey: string) =>
     setDepartingThreadKey((current) => (current === threadKey ? null : current));
   const showProjectEnvironments = projectGroupsSpanEnvironments(projectGroups);
-  const rowLayout = resolveSidebarRowLayout(storedRowLayout);
   const scopedProjectRefs = scopedProjectGroups.flatMap((project) => project.memberProjectRefs);
   const searchEnvironmentLabels =
     environmentLabelById.size > 1
@@ -1729,6 +1737,7 @@ export default function Sidebar({
     if (isMobile) {
       setOpenMobile(false);
     }
+    closeSwitcher();
     return router.navigate({
       to: "/$environmentId/$threadId",
       params: buildThreadRouteParams(threadRef),
@@ -1741,6 +1750,7 @@ export default function Sidebar({
     if (isMobile) {
       setOpenMobile(false);
     }
+    closeSwitcher();
     return router.navigate({
       to: "/draft/$draftId",
       params: { draftId },
@@ -1748,42 +1758,47 @@ export default function Sidebar({
     });
   };
 
-  const handleFileDrop = async (target: ScopedThreadRef | DraftId, files: File[]) => {
-    const location =
-      typeof target === "string"
-        ? ({ to: "/draft/$draftId", params: { draftId: target } } as const)
-        : ({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(target) } as const);
-    const landedBefore = router.buildLocation(location).pathname === router.state.location.pathname;
-    if (landedBefore) {
-      queuePendingFileDrop({ target, files });
-      return;
-    }
+  const handleFileDrop = useStableCallback(
+    async (target: ScopedThreadRef | DraftId, files: File[]) => {
+      const location =
+        typeof target === "string"
+          ? ({ to: "/draft/$draftId", params: { draftId: target } } as const)
+          : ({ to: "/$environmentId/$threadId", params: buildThreadRouteParams(target) } as const);
+      const landedBefore =
+        router.buildLocation(location).pathname === router.state.location.pathname;
+      if (landedBefore) {
+        queuePendingFileDrop({ target, files });
+        return;
+      }
 
-    // Hand files to the composer only once this drop's own history entry commits. Wait on that
-    // entry, not navigate: TanStack leaves navigate pending when a blocker declines the push,
-    // and settles it early when a later navigation starts.
-    const navigationId = `sidebar-file-drop-${(nextFileDropNavigationId += 1)}`;
-    const settled = Promise.withResolvers<void>();
-    let queuedId: string | null = null;
-    const unsubscribeCommit = router.history.subscribe(({ location }) => {
-      if (location.state.sidebarFileDropId !== navigationId) return;
-      if (queuedId === null) queuedId = queuePendingFileDrop({ target, files });
-      settled.resolve();
-    });
-    const unsubscribeBlocked = onNavigationBlocked(router.history, (state) => {
-      if (state.sidebarFileDropId === navigationId) settled.resolve();
-    });
-    const state = { sidebarFileDropId: navigationId };
-    const navigation =
-      typeof target === "string" ? navigateToDraft(target, state) : navigateToThread(target, state);
-    navigation.catch(() => {
-      if (queuedId !== null) clearPendingFileDrop(queuedId);
-      settled.resolve();
-    });
-    await settled.promise;
-    unsubscribeCommit();
-    unsubscribeBlocked();
-  };
+      // Hand files to the composer only once this drop's own history entry commits. Wait on that
+      // entry, not navigate: TanStack leaves navigate pending when a blocker declines the push,
+      // and settles it early when a later navigation starts.
+      const navigationId = `sidebar-file-drop-${(nextFileDropNavigationId += 1)}`;
+      const settled = Promise.withResolvers<void>();
+      let queuedId: string | null = null;
+      const unsubscribeCommit = router.history.subscribe(({ location }) => {
+        if (location.state.sidebarFileDropId !== navigationId) return;
+        if (queuedId === null) queuedId = queuePendingFileDrop({ target, files });
+        settled.resolve();
+      });
+      const unsubscribeBlocked = onNavigationBlocked(router.history, (state) => {
+        if (state.sidebarFileDropId === navigationId) settled.resolve();
+      });
+      const state = { sidebarFileDropId: navigationId };
+      const navigation =
+        typeof target === "string"
+          ? navigateToDraft(target, state)
+          : navigateToThread(target, state);
+      navigation.catch(() => {
+        if (queuedId !== null) clearPendingFileDrop(queuedId);
+        settled.resolve();
+      });
+      await settled.promise;
+      unsubscribeCommit();
+      unsubscribeBlocked();
+    },
+  );
 
   const changeThreadSearch = (query: string) => {
     setThreadSearchQuery(query);
@@ -1846,7 +1861,7 @@ export default function Sidebar({
     renamingOriginalTitleRef.current = title;
   });
   const cancelThreadRename = () => setRenamingThreadRef(null);
-  const commitThreadRename = (threadRef: ScopedThreadRef, title: string) => {
+  const commitThreadRename = useStableCallback((threadRef: ScopedThreadRef, title: string) => {
     const originalTitle = renamingOriginalTitleRef.current;
     void (async () => {
       if (!readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope)) return;
@@ -1872,7 +1887,7 @@ export default function Sidebar({
         );
       }
     })();
-  };
+  });
 
   const readOpensPullRequestsInRightPanel = useStableCallback(() => routeThreadRef !== null);
   const handleThreadClick = (event: ReactMouseEvent, threadRef: ScopedThreadRef) => {
@@ -3710,10 +3725,11 @@ export default function Sidebar({
       const jumpIndex = capture ? null : threadJumpIndexFromCommand(command ?? "");
       if (traversalDirection === null && jumpIndex === null) return;
       if (blockConfirmationShortcut(event)) return;
+      const rows = board ? boardRows.current : orderedRowKeys;
       if (traversalDirection !== null) {
         navigateToRowKey(
           resolveAdjacentThreadId({
-            threadIds: orderedRowKeys,
+            threadIds: rows,
             currentThreadId: routeRowKey,
             direction: traversalDirection,
           }),
@@ -3721,7 +3737,7 @@ export default function Sidebar({
         return;
       }
       if (jumpIndex === null) return;
-      navigateToRowKey(orderedRowKeys[jumpIndex] ?? null);
+      navigateToRowKey(rows[jumpIndex] ?? null);
     };
     const onCaptureKeyDown = (event: KeyboardEvent) => onWindowKeyDown(event, true);
     const onBubbleKeyDown = (event: KeyboardEvent) => onWindowKeyDown(event, false);
@@ -3732,6 +3748,8 @@ export default function Sidebar({
       window.removeEventListener("keydown", onBubbleKeyDown);
     };
   }, [
+    board,
+    boardRows,
     draftIdByRowKey,
     keybindings,
     navigateToDraft,
@@ -3846,16 +3864,41 @@ export default function Sidebar({
       onFileDropThreads: handleFileDrop,
     } as const;
   };
+  const draftProps = {
+    draftIds,
+    routeDraftComposer,
+    terminalLabels: draftTerminalLabels,
+    jumpLabelByDraftId: draftJumpLabelById,
+    projectByKey,
+    projectIconFallbacksByKey,
+    projectDisplayNameByKey,
+    routeDraftId: routeDraftIdForRows,
+    layout: rowLayout,
+    onNavigateToDraft: navigateToDraft,
+    onDraftContextMenu: handleDraftContextMenu,
+    onFileDropDraft: handleFileDrop,
+  };
   if (board) {
     return (
       <DesktopThreadBoard
+        draftProps={draftProps}
         {...board}
+        activeKey={routeRowKey}
+        rowsRef={boardRows}
+        onJump={(key) => {
+          const draft = draftIdByRowKey.get(key);
+          const thread = threadByKey.get(key);
+          if (draft) void navigateToDraft(draft);
+          else if (thread) void navigateToThread(scopeThreadRef(thread.environmentId, thread.id));
+        }}
+        handleNewThread={handleNewThread}
         lookups={lookups}
         visible={visibleThreads}
         getRowProps={(thread) => {
           const section = sectionByThreadKey.get(threadShellKey(thread)) ?? "active";
           return {
             ...threadRowProps(thread, section),
+            jumpLabel: null,
             variant: section === "snoozed" || section === "settled" ? "slim" : "card",
             snoozedUntil: section === "snoozed" ? (thread.snoozedUntil ?? null) : null,
             dropVerb: null,
@@ -4216,21 +4259,7 @@ export default function Sidebar({
                     const from =
                       isContextDrag || draggedOutline ? null : (dragState?.activeSection ?? null);
                     const items: ReactNode[] = [
-                      <SidebarDraftBlock
-                        key="draft-sessions"
-                        draftIds={draftIds}
-                        routeDraftComposer={routeDraftComposer}
-                        terminalLabels={draftTerminalLabels}
-                        jumpLabelByDraftId={draftJumpLabelById}
-                        projectByKey={projectByKey}
-                        projectIconFallbacksByKey={projectIconFallbacksByKey}
-                        projectDisplayNameByKey={projectDisplayNameByKey}
-                        routeDraftId={routeDraftIdForRows}
-                        layout={rowLayout}
-                        onNavigateToDraft={navigateToDraft}
-                        onDraftContextMenu={handleDraftContextMenu}
-                        onFileDropDraft={handleFileDrop}
-                      />,
+                      <SidebarDraftBlock key="draft-sessions" {...draftProps} />,
                     ];
                     for (const item of sidebarListItems) {
                       if (item.kind === "group") {

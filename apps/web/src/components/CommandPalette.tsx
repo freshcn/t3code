@@ -506,7 +506,8 @@ function OpenCommandPaletteDialog(props: {
   const updateProject = useOrchestrationCommand(projectEnvironment.update, {
     label: "project unarchive",
   });
-  const { scratchEnvironmentId, scratchWorkspaceRootFor, startScratchThread } = useScratchProject();
+  const { scratchEnvironmentId, scratchWorkspaceRootFor, startScratchThread, openScratchProject } =
+    useScratchProject();
   const startTriage = useStartTriage();
   const lookupRepository = useAtomQueryRunner(sourceControlEnvironment.repository, {
     reportFailure: false,
@@ -687,7 +688,13 @@ function OpenCommandPaletteDialog(props: {
     }
     return true;
   };
-  const openProjectNewThread = (projectRef: ScopedProjectRef) => {
+  const [onPickThreadProject] = useState(() =>
+    props.openIntent && "onPickThreadProject" in props.openIntent
+      ? props.openIntent.onPickThreadProject
+      : undefined,
+  );
+  const openProjectNewThread = async (projectRef: ScopedProjectRef) => {
+    if (onPickThreadProject) return onPickThreadProject(projectRef);
     const group =
       addProjectDraftId === null
         ? undefined
@@ -1090,7 +1097,9 @@ function OpenCommandPaletteDialog(props: {
       locationByEnvironmentId: projectEnvironmentLocationById,
       pin: projectPin,
       runProject: async (project) => {
-        await handleNewThread(scopeProjectRef(project.environmentId, project.id));
+        const ref = scopeProjectRef(project.environmentId, project.id);
+        if (onPickThreadProject) return onPickThreadProject(ref);
+        await handleNewThread(ref);
       },
       noProject:
         scratchTargetEnvironmentId === null
@@ -1098,7 +1107,12 @@ function OpenCommandPaletteDialog(props: {
           : {
               title: gt`No project`,
               shortcutCommand: "chat.newWithoutProject",
-              run: () => startScratchThread(scratchTargetEnvironmentId),
+              run: async () => {
+                if (!onPickThreadProject) return startScratchThread(scratchTargetEnvironmentId);
+                const scratch = await openScratchProject(scratchTargetEnvironmentId);
+                if (scratch)
+                  await onPickThreadProject(scopeProjectRef(scratch.environmentId, scratch.id));
+              },
             },
     }),
     rowOrderKey("new-thread-in"),

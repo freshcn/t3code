@@ -122,6 +122,16 @@ export interface TranscriptionPostProcessingResult {
 }
 
 export interface ProviderTextGeneration {
+  readonly evaluateBoard: (input: {
+    cwd: string;
+    modelSelection: ModelSelection;
+    condition: string;
+    messages: ReadonlyArray<{ role: string; text: string }>;
+  }) => Effect.Effect<
+    { verdict: "PASS" | "FAIL" | "PENDING"; reason: string },
+    TextGenerationError
+  >;
+
   readonly generateTranscriptionPostProcessing: (
     input: TranscriptionPostProcessingInput,
   ) => Effect.Effect<TranscriptionPostProcessingResult, TextGenerationError>;

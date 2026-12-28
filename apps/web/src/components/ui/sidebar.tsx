@@ -88,7 +88,10 @@ type SidebarInstanceContextProps = {
   side: "left" | "right";
 };
 
-type SidebarMobileContextProps = Pick<SidebarContextProps, "isMobile" | "setOpenMobile">;
+type SidebarMobileContextProps = Pick<
+  SidebarContextProps,
+  "isMobile" | "setOpenMobile" | "setOpen"
+>;
 
 const SidebarContext = React.createContext<SidebarContextProps | null>(null);
 // Unchanged by open and close, so the thread list does not re-render every row on each toggle.
@@ -257,7 +260,11 @@ function SidebarProvider({
     toggleSidebar: store.toggle,
     onCollapse: store.onCollapse,
   };
-  const mobileContextValue = { isMobile, setOpenMobile: store.setOpenMobile };
+  const mobileContextValue = {
+    isMobile,
+    setOpenMobile: store.setOpenMobile,
+    setOpen: store.setOpen,
+  };
 
   return (
     <SidebarContext value={contextValue}>
@@ -312,6 +319,7 @@ function Sidebar({
   side = "left",
   variant = "sidebar",
   collapsible = "offcanvas",
+  overlay = false,
   resizable = false,
   className,
   children,
@@ -320,6 +328,7 @@ function Sidebar({
   side?: "left" | "right";
   variant?: "sidebar" | "floating" | "inset";
   collapsible?: "offcanvas" | "icon" | "none";
+  overlay?: boolean;
   resizable?: boolean | SidebarResizableOptions;
 }) {
   const { isMobile, state, openMobile, setOpenMobile, setMobileSheetMounted } = useSidebar();
@@ -424,11 +433,13 @@ function Sidebar({
               ? "group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(--spacing(4)))]"
               : "group-data-[collapsible=icon]:w-(--sidebar-width-icon)",
           )}
+          hidden={overlay}
           data-slot="sidebar-gap"
         />
         <div
           className={cn(
             "fixed inset-y-0 z-10 hidden h-svh w-(--sidebar-width) md:flex",
+            overlay && "z-40 group-data-[state=expanded]:shadow-xl",
             "[[data-panel-animations=true]_&]:transition-[left,right,width] [[data-panel-animations=true]_&]:[transition-duration:var(--panel-animation-duration)] [[data-panel-animations=true]_&]:ease-out",
             side === "left"
               ? "left-0 group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)]"

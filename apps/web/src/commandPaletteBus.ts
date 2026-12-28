@@ -1,3 +1,4 @@
+import type { ScopedProjectRef } from "@t3tools/contracts/environment";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { PullRequestLinkedThreadsResult } from "@t3tools/contracts/pullRequest";
 
@@ -15,6 +16,7 @@ export interface CommandPaletteLinkedThreads {
 }
 
 export interface CommandPaletteOpenDetail {
+  readonly onPickThreadProject?: (ref: ScopedProjectRef) => Promise<void>;
   readonly open?: "add-project" | "new-thread-in";
   /** With add-project: the draft the new project is picked for. */
   readonly draftId?: DraftId | null;
@@ -26,11 +28,15 @@ export function openCommandPalette(detail: CommandPaletteOpenDetail = {}): void 
   // With no palette on screen (e.g. /pair) the request is dropped; kept in the
   // store, it would pop a stale palette once the app shell mounts.
   if (!isCommandPaletteMounted()) return;
+  const picker = detail.onPickThreadProject
+    ? { onPickThreadProject: detail.onPickThreadProject }
+    : {};
   if (detail.open === "new-thread-in") {
-    dispatchCommandPalette({ _tag: "OpenNewThreadIn" });
+    dispatchCommandPalette({ _tag: "OpenNewThreadIn", ...picker });
   } else if (detail.open === "add-project") {
     dispatchCommandPalette({
       _tag: "OpenAddProject",
+      ...picker,
       ...(detail.draftId ? { draftId: detail.draftId } : {}),
     });
   } else if (detail.query !== undefined) {

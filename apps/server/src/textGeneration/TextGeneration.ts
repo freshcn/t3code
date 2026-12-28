@@ -42,6 +42,7 @@ export class TextGeneration extends Context.Service<TextGeneration, ProviderText
 ) {}
 
 type TextGenerationOp =
+  | "evaluateBoard"
   | "generateCommitMessage"
   | "generatePrContent"
   | "generateBranchName"
@@ -174,6 +175,11 @@ export const make = Effect.gen(function* () {
     );
   });
   return TextGeneration.of({
+    evaluateBoard: Effect.fn("TextGeneration.evaluateBoard")((input) =>
+      resolveInstance(registry, "evaluateBoard", input.modelSelection.instanceId).pipe(
+        Effect.flatMap((service) => service.evaluateBoard(input)),
+      ),
+    ),
     generateCommitMessage: Effect.fn("TextGeneration.generateCommitMessage")(function (input) {
       return generate(
         "generateCommitMessage",

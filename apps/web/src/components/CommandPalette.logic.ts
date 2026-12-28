@@ -19,7 +19,7 @@ import {
   insertLead,
   threadSearchSubject,
 } from "@t3tools/client-runtime/state/thread-search";
-import type { CommandPaletteLinkedThreads } from "../commandPaletteBus";
+import type { CommandPaletteOpenDetail, CommandPaletteLinkedThreads } from "../commandPaletteBus";
 import type { DraftId } from "../composerDraftStore";
 import type { ShortcutMatchContext } from "../keybindings";
 import {
@@ -92,14 +92,16 @@ export interface WorkspaceFolderPickerTarget {
   readonly mode: "directory" | "project-directory";
 }
 
+type ThreadPicker = Pick<CommandPaletteOpenDetail, "onPickThreadProject">;
 export type CommandPaletteOpenIntent =
-  | { readonly kind: "new-thread-in" | "change-theme" }
+  | ({ readonly kind: "new-thread-in" } & ThreadPicker)
+  | { readonly kind: "change-theme" }
   | { readonly kind: "change-workspace-folder"; readonly target: WorkspaceFolderPickerTarget }
-  | {
+  | (ThreadPicker & {
       readonly kind: "add-project";
       /** The draft a project is being picked for; one with user content moves to it. */
       readonly draftId?: DraftId;
-    }
+    })
   | {
       readonly kind: "search";
       readonly query: string;
@@ -125,8 +127,8 @@ export type CommandPaletteUiAction =
       readonly query: string;
       readonly linkedThreads?: CommandPaletteLinkedThreads;
     }
-  | { readonly _tag: "OpenAddProject"; readonly draftId?: DraftId }
-  | { readonly _tag: "OpenNewThreadIn" }
+  | (ThreadPicker & { readonly _tag: "OpenAddProject"; readonly draftId?: DraftId })
+  | (ThreadPicker & { readonly _tag: "OpenNewThreadIn" })
   | { readonly _tag: "OpenWorkspaceFolder"; readonly target: WorkspaceFolderPickerTarget }
   | { readonly _tag: "OpenChangeTheme" }
   | {
@@ -188,12 +190,16 @@ export function reduceCommandPaletteUiState(
     case "OpenAddProject":
       return openWithIntent({
         kind: "add-project",
+        ...(action.onPickThreadProject ? { onPickThreadProject: action.onPickThreadProject } : {}),
         ...(action.draftId ? { draftId: action.draftId } : {}),
       });
     case "OpenWorkspaceFolder":
       return openWithIntent({ kind: "change-workspace-folder", target: action.target });
     case "OpenNewThreadIn":
-      return openWithIntent({ kind: "new-thread-in" });
+      return openWithIntent({
+        kind: "new-thread-in",
+        ...(action.onPickThreadProject ? { onPickThreadProject: action.onPickThreadProject } : {}),
+      });
     case "OpenChangeTheme":
       return openWithIntent({ kind: "change-theme" });
   }

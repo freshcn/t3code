@@ -329,6 +329,38 @@ function registerAppShellCommands(router: AnyRouter, shellElement: Element): () 
   };
 }
 
+function BoardOverlayDismiss() {
+  const { open, setOpen, isMobile } = useSidebar();
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Escape dismisses the temporary desktop panel even with focus in chat.
+  useEffect(() => {
+    if (!open || isMobile) return;
+    const dismiss = (event: KeyboardEvent) => {
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        isCommandPaletteOpen() ||
+        isModelPickerOpen() ||
+        document.querySelector('[role="dialog"], [role="menu"]')
+      )
+        return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+    };
+    window.addEventListener("keydown", dismiss, true);
+    return () => window.removeEventListener("keydown", dismiss, true);
+  }, [open, isMobile, setOpen]);
+  if (!open || isMobile) return null;
+  return (
+    <div
+      aria-hidden="true"
+      className="fixed inset-0 z-30 bg-black/10"
+      onPointerDown={() => setOpen(false)}
+    />
+  );
+}
+
 function SidebarControl({
   showSidebar,
   returnToBoard,
@@ -440,10 +472,17 @@ function SidebarControl({
         <SharedTooltipTrigger
           render={
             <SidebarTrigger
-              variant={isSidebarVisible && stageBackdropVariant ? "media-navigation" : "ghost"}
+              variant={
+                !returnToBoard && isSidebarVisible && stageBackdropVariant
+                  ? "media-navigation"
+                  : "ghost"
+              }
               className={cn(
                 "pointer-events-auto",
-                isSidebarVisible && stageBackdropVariant && "relative top-auto translate-y-0",
+                !returnToBoard &&
+                  isSidebarVisible &&
+                  stageBackdropVariant &&
+                  "relative top-auto translate-y-0",
               )}
               aria-label={gt`Toggle main sidebar`}
             />
@@ -483,14 +522,33 @@ export function AppSidebarLayout({
   );
   const routePanelAnimationsActive = panelAnimationsActive && !panelAnimationsSuppressed;
   const isMacosDesktop = macosDesktopBridge() !== null;
+  const [preferBoard, setPreferBoard] = useLocalStorage(
+    "t3:desktop:board-mode",
+    false,
+    Schema.Boolean,
+  );
+  const [pinned, setPinned] = useLocalStorage("t3:desktop:board-pinned", true, Schema.Boolean);
+  const [boardWidth, setBoardWidth] = useLocalStorage("t3:desktop:board-width", 260, Schema.Finite);
+  const [switchQuery, setSwitchQuery] = useState("");
+  const [scrollPositions] = useState(() => new Map<number, { left: number; top: number }>());
+  const boardMode = isElectron && showSidebar && preferBoard;
+  const boardHome = boardMode && renderedPathname === "/";
+  const switching = boardMode && !boardHome;
   const [sidebarWidth, setSidebarWidth] = useState(readInitialThreadSidebarWidth);
   // A clamped drag may not change width, so viewport changes need a separate subscription.
   const viewportWidth = useSyncExternalStore(subscribeToViewportWidth, readViewportWidth);
   const [brandWidth, setBrandWidth] = useState(0);
   const interfaceFontSize = useClientSettings((settings) => settings.fontSizeInterface);
-  const sidebarMinimumWidth = resolveThreadSidebarMinimumWidth(brandWidth, interfaceFontSize);
+  const sidebarMinimumWidth = resolveThreadSidebarMinimumWidth(
+    boardMode ? Math.ceil(90 + 9.75 * interfaceFontSize) : brandWidth,
+    interfaceFontSize,
+  );
   const sidebarMaximumWidth = resolveThreadSidebarMaximumWidth(viewportWidth, sidebarMinimumWidth);
   const resetSidebarWidth = () => {
+    if (switching) {
+      setBoardWidth(260);
+      return;
+    }
     try {
       removeLocalStorageItem(THREAD_SIDEBAR_WIDTH_STORAGE_KEY);
     } catch (error) {
@@ -508,31 +566,34 @@ export function AppSidebarLayout({
       : {}
   ) as CSSProperties;
   const sidebarProviderStyle = {
-    "--sidebar-width": `${clampThreadSidebarWidth(sidebarWidth, sidebarMinimumWidth, sidebarMaximumWidth)}px`,
+    "--sidebar-width": `${clampThreadSidebarWidth(switching ? boardWidth : sidebarWidth, sidebarMinimumWidth, sidebarMaximumWidth)}px`,
     "--panel-animation-duration": `${panelAnimationDurationMs}ms`,
+    ...(switching
+      ? {
+          "--workspace-titlebar-content-left":
+            "calc(var(--workspace-controls-left) + 2 * var(--workspace-titlebar-control-size) + var(--workspace-titlebar-control-gap))",
+        }
+      : {}),
     ...windowControlsInsetStyle,
   } as CSSProperties;
   const threadsLabel = gt`Threads`;
   const sidebarArea = workspaceAreaProps("sidebar", 0, threadsLabel);
   const router = useRouter();
   const [boardQuery, setBoardQuery] = useState("");
-  const [preferBoard, setPreferBoard] = useLocalStorage(
-    "t3:desktop:board-mode",
-    false,
-    Schema.Boolean,
-  );
-  const boardMode = isElectron && showSidebar && preferBoard;
-  const boardHome = boardMode && renderedPathname === "/";
   const threadSidebar = (
     <ThreadSidebar
       routeReveal={sidebarRouteReveal}
       board={
-        boardHome
+        boardMode
           ? {
-              query: boardQuery,
-              onQueryChange: setBoardQuery,
+              switcher: switching ? { pinned, setPinned } : null,
+              scrollPositions,
+              query: switching ? switchQuery : boardQuery,
+              onQueryChange: switching ? setSwitchQuery : setBoardQuery,
               onExit: () => {
                 setBoardQuery("");
+                setSwitchQuery("");
+                scrollPositions.clear();
                 setPreferBoard(false);
               },
             }
@@ -556,17 +617,21 @@ export function AppSidebarLayout({
         className="h-dvh! min-h-0!"
         data-panel-animations={routePanelAnimationsActive ? "true" : "false"}
         data-window-fullscreen={isWindowFullscreen ? "" : undefined}
-        key={boardMode ? "board" : "sidebar"}
-        defaultOpen={!boardMode}
+        key={boardHome ? "board" : switching ? "switcher" : "sidebar"}
+        defaultOpen={switching ? pinned : !boardMode}
         {...(boardMode ? {} : { storageKey: "chat_thread_sidebar_open" })}
         style={sidebarProviderStyle}
       >
-        {showSidebar && !boardMode ? (
+        {switching && !pinned && <BoardOverlayDismiss />}
+        {showSidebar && !boardHome ? (
           <>
-            <SidebarBrandWidthProbe isElectron={isElectron} onWidthChange={setBrandWidth} />
+            {!switching && (
+              <SidebarBrandWidthProbe isElectron={isElectron} onWidthChange={setBrandWidth} />
+            )}
             <Sidebar
               side="left"
               collapsible="offcanvas"
+              overlay={switching && !pinned}
               data-app-sidebar=""
               {...sidebarArea}
               role="navigation"
@@ -578,8 +643,9 @@ export function AppSidebarLayout({
                 shouldAcceptWidth: ({ currentWidth, nextWidth, wrapper }) =>
                   nextWidth <= currentWidth ||
                   wrapper.clientWidth - nextWidth >= THREAD_MAIN_CONTENT_MIN_WIDTH,
-                storageKey: THREAD_SIDEBAR_WIDTH_STORAGE_KEY,
-                onResize: setSidebarWidth,
+                ...(switching
+                  ? { onResize: setBoardWidth }
+                  : { storageKey: THREAD_SIDEBAR_WIDTH_STORAGE_KEY, onResize: setSidebarWidth }),
               }}
               style={windowControlsInsetStyle}
             >
@@ -592,7 +658,7 @@ export function AppSidebarLayout({
         <BackgroundThreadAnnouncer />
         <RecentThreadSwitcher />
         <SidebarControl
-          showSidebar={showSidebar && !boardMode}
+          showSidebar={showSidebar && !boardHome}
           returnToBoard={boardMode && !boardHome}
         />
         {isElectron ? <HistorySwipeNavigation /> : null}

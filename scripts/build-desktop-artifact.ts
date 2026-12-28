@@ -2959,9 +2959,11 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   wslRuntimeBundled = false,
   arch?: typeof BuildArch.Type,
   officeUnpack: readonly string[] = [],
+  localIdentity?: string,
 ) {
   const buildConfig: Record<string, unknown> = {
     afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
+    ...(localIdentity ? { forceCodeSigning: true } : {}),
     appId: DESKTOP_APP_ID,
     productName: resolveDesktopProductName(version),
     artifactName: "T3-Code-${version}-${arch}.${ext}",
@@ -2971,7 +2973,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     electronFuses: {
       enableNodeCliInspectArguments: false,
       // Nothing signs an unsigned macOS build after the flip, which voids its ad hoc signature.
-      resetAdHocDarwinSignature: platform === "mac" && !signed,
+      resetAdHocDarwinSignature: platform === "mac" && !signed && !localIdentity,
     },
     files: [
       ...DESKTOP_FILE_EXCLUSIONS,
@@ -3073,7 +3075,16 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
           role: "Viewer",
         },
       ],
-      ...(signed ? { sign: path.join(repoRoot, "scripts/sign-macos.ts") } : {}),
+      ...(localIdentity
+        ? {
+            identity: localIdentity,
+            timestamp: "none",
+            notarize: false,
+            hardenedRuntime: false,
+            preAutoEntitlements: false,
+          }
+        : {}),
+      ...(signed || localIdentity ? { sign: path.join(repoRoot, "scripts/sign-macos.ts") } : {}),
       ...(macPasskeySigning
         ? {
             entitlements: macPasskeySigning.entitlementsPath,
@@ -3085,6 +3096,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
 
   if (platform === "mac" && target === "dmg") {
     buildConfig.dmg = {
+      ...(localIdentity ? { sign: true } : {}),
       // Finder caches DMG backgrounds by volume name; give each installer its own.
       title: `${resolveDesktopProductName(version)} ${version} Installer`,
       background: `dmg/dmg-background-${updateChannel}.png`,
@@ -3773,7 +3785,11 @@ export class MacPackagedAppMissingError extends Schema.TaggedError<MacPackagedAp
 }
 
 export const validateMacPackagedPayload = Effect.fn("desktopArtifact.validateMacPackagedPayload")(
-  function* (input: { readonly stageDistDir: string; readonly verbose?: boolean }) {
+  function* (input: {
+    readonly stageDistDir: string;
+    readonly verbose?: boolean;
+    readonly localIdentity?: string;
+  }) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const asarPaths: string[] = [];
@@ -3783,6 +3799,20 @@ export const validateMacPackagedPayload = Effect.fn("desktopArtifact.validateMac
       const apps = yield* fs.readDirectory(outputDir).pipe(Effect.orElseSucceed(() => []));
       for (const app of apps) {
         if (app.endsWith(".app")) {
+          if (input.localIdentity) {
+            const requirement = '=certificate leaf = H"' + input.localIdentity + '"';
+            yield* runCommand(
+              ChildProcess.make("codesign", [
+                "--verify",
+                "--strict",
+                "--deep",
+                "-R",
+                requirement,
+                path.join(outputDir, app),
+              ]),
+              { label: "Verify local macOS signing certificate", verbose: input.verbose ?? false },
+            );
+          }
           asarPaths.push(path.join(outputDir, app, "Contents/Resources/app.asar"));
         }
       }
@@ -4013,6 +4043,17 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       }),
   });
 
+  let localIdentity: string | undefined;
+  if (hostPlatform === "darwin" && options.platform === "mac" && !options.signed) {
+    const file = path.join(yield* Config.String("HOME"), ".config/t3code/macos-signing-identity");
+    if (yield* fs.exists(file)) {
+      const fingerprint = (yield* fs.readFileString(file)).trim().toUpperCase();
+      localIdentity = yield* Schema.decodeEffect(
+        Schema.String.check(Schema.isPattern(/^[A-F0-9]{40}$/)),
+      )(fingerprint);
+      yield* Effect.log(`[desktop-artifact] Local signing identity: ${localIdentity}`);
+    }
+  }
   const appVersion =
     options.version ?? resolveTaggedSourceVersion(repoRoot, serverPackageJson.version);
   const iconAssets = resolveDesktopBuildIconAssets(appVersion);
@@ -4282,6 +4323,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime }),
       options.arch,
       options.platform === "mac" ? yield* macOfficeUnpackPatterns(repoRoot, stageAppDir) : [],
+      localIdentity,
     ),
     dependencies: stageDependencies,
     devDependencies: {
@@ -4470,8 +4512,16 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     yield* validateLinuxPackagedPayload({ stageDistDir, verbose: options.verbose });
   }
   // x64 builds on arm64 runners; the arm64 check covers the shared JS bundle.
-  if (options.platform === "mac" && options.arch === "arm64" && hostPlatform === "darwin") {
-    yield* validateMacPackagedPayload({ stageDistDir, verbose: options.verbose });
+  if (
+    options.platform === "mac" &&
+    (options.arch === "arm64" || localIdentity) &&
+    hostPlatform === "darwin"
+  ) {
+    yield* validateMacPackagedPayload({
+      stageDistDir,
+      verbose: options.verbose,
+      ...(localIdentity ? { localIdentity } : {}),
+    });
   }
 
   const copiedArtifacts = yield* copyDesktopBuildArtifacts(
