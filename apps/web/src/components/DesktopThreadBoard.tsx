@@ -22,7 +22,6 @@ import {
   PencilIcon,
   PanelLeftIcon,
   PlusIcon,
-  Columns3Icon,
   SquarePenIcon,
   Trash2Icon,
 } from "lucide-react";
@@ -677,7 +676,17 @@ export function DesktopThreadBoard({
             />
           }
         >
-          <Columns3Icon />
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+          >
+            <path d="M10 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v5M9 3v18M15 3v7" />
+            <path d="M14 18h8M18 14v8" strokeWidth="2.5" />
+          </svg>
         </SharedTooltipTrigger>
         <Button
           size="compact"
