@@ -67,7 +67,7 @@ import {
   collapseExpandedComposerCursor,
 } from "../../composer-logic";
 import { type ChatMessage, DEFAULT_INTERACTION_MODE } from "../../types";
-import { placeSentBoardDraft } from "../BoardWorkflow";
+import { usePlaceSentBoardDraft } from "../BoardWorkflow";
 import { recordPromptSent } from "../GitHubStarPrompt";
 import { stackedThreadToast, toastManager } from "../ui/toast";
 import { writeTextToClipboard } from "~/hooks/useCopyToClipboard";
@@ -424,6 +424,7 @@ export function useComposerSend(input: ComposerSendInput) {
   const handleNewThread = useNewThreadHandler();
   const navigate = useNavigate();
   const clientSettingsHydrated = useClientSettingsHydrated();
+  const placeSentBoardDraft = usePlaceSentBoardDraft();
   const startThreadTurn = useOrchestrationCommand(startComposerTurn, {
     reportFailure: false,
   });
@@ -1803,10 +1804,7 @@ export function useComposerSend(input: ComposerSendInput) {
       } else {
         turnStartSucceeded = true;
         if (isLocalDraftThread && draftId)
-          placeSentBoardDraft(
-            draftId,
-            scopedThreadKey(scopeThreadRef(environmentId, threadIdForSend)),
-          );
+          void placeSentBoardDraft(draftId, environmentId, threadIdForSend);
         if (isSkillReloadCommand(trimmed)) {
           void refreshProviders({
             environmentId,

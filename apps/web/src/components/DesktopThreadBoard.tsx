@@ -1,3 +1,5 @@
+import { SidebarChromeFooter } from "./sidebar/SidebarChrome";
+import { isElectron } from "../env";
 import { resolveAdjacentThreadId } from "./Sidebar.logic";
 import { SidebarDraftBlock } from "./sidebar/SidebarDraftBlock";
 import { useComposerDraftStore } from "../composerDraftStore";
@@ -27,7 +29,7 @@ import {
 } from "lucide-react";
 import {
   emptyRule,
-  setColumnRule,
+  projectThreadBoard,
   type ColumnRule,
   boardStatuses,
   defaultBoardStatuses,
@@ -37,16 +39,24 @@ import {
   ThreadBoard,
   boardColumns,
   initialBoard,
-  moveCard,
-  reorderColumn,
-  editColumn,
+  boardMigration,
+  legacyBoardColumns,
+  legacyBoardId,
 } from "@t3tools/client-runtime/thread-board";
 import { contextMenuSourceOf } from "../contextMenuSource";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { openCommandPalette } from "../commandPaletteBus";
 import { useLocalStorage } from "../hooks/useLocalStorage";
 import { textDirection } from "../textDirection";
-import { boardKey } from "./BoardWorkflow";
+import { BoardAccess, type SharedBoard } from "./BoardAccess";
+import { useAtomCommand } from "../state/use-atom-command";
+import { serverEnvironment } from "../state/server";
+import { randomUUID } from "../lib/utils";
+import * as Schema from "effect/Schema";
+import * as Hash from "effect/Hash";
+import type { BoardMembers } from "@t3tools/contracts/threadBoard";
+import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+import { boardKey, useBoardMove, useBoardJobs, useDraftTargets } from "./BoardWorkflow";
 import { Textarea } from "./ui/textarea";
 import {
   Dialog,
@@ -125,9 +135,11 @@ function BoardFilter({
             if (typeof next === "string") onChange(next);
           }}
         >
-          <MenuRadioItem closeOnClick value="">
-            {all}
-          </MenuRadioItem>
+          {project && (
+            <MenuRadioItem closeOnClick value="">
+              {all}
+            </MenuRadioItem>
+          )}
           {options.map((o) => (
             <MenuRadioItem closeOnClick key={o.id} value={o.id}>
               <span className="truncate" dir="auto">
@@ -178,7 +190,77 @@ export type BoardControls = {
   onQueryChange: (value: string) => void;
 };
 
-export function DesktopThreadBoard({
+const migrationKeys = Schema.Array(Schema.String);
+const viewPreferences = Schema.Struct({
+  vertical: Schema.optional(Schema.Boolean),
+  collapsed: Schema.optional(migrationKeys),
+});
+type BoardProps = BoardControls & {
+  activeKey: string | null;
+  rowsRef: { current: readonly string[] };
+  onJump: (key: string) => void;
+  handleNewThread: NewThreadHandler;
+  draftProps: ComponentProps<typeof SidebarDraftBlock>;
+  lookups: ReturnType<typeof useSidebarLookups>;
+  visible: readonly EnvironmentThreadShell[];
+  getRowProps: (thread: EnvironmentThreadShell) => ComponentProps<typeof SidebarThreadRow>;
+};
+export function DesktopThreadBoard(props: BoardProps) {
+  const gt = useGT();
+  const [filters, setFilters] = useLocalStorage(
+    "t3:desktop:board-filters:v1",
+    allBoardThreads,
+    BoardFilters,
+  );
+  const excluded = useUiStateStore((s) => s.sidebarExcludedEnvironmentIds);
+  const options = props.lookups.environments
+    .filter((e) => !excluded.includes(e.environmentId))
+    .map((e) => ({ id: e.environmentId, label: e.label }));
+  const selected = options.find((o) => o.id === filters.environment) ?? options[0];
+  const fallback = (
+    <>
+      <Button variant="outline" onClick={props.onExit}>{gt`Show sidebar`}</Button>
+      <BoardFilter
+        value={selected?.id ?? ""}
+        options={options}
+        all={gt`All environments`}
+        onChange={(environment) => setFilters({ ...filters, environment, project: "" })}
+      />
+    </>
+  );
+  if (!selected) return fallback;
+  return (
+    <BoardAccess
+      key={selected.id}
+      environmentId={selected.id}
+      label={selected.label}
+      fallback={fallback}
+    >
+      {(shared) => <BoardSession {...props} {...shared} />}
+    </BoardAccess>
+  );
+}
+function BoardSession(props: BoardProps & SharedBoard) {
+  const [draftConfig, holdConfig] = useState<SharedBoard["config"] | null>(null);
+  const config = draftConfig ?? props.config;
+  return (
+    <BoardView
+      key={config.revision}
+      {...props}
+      config={config}
+      holdConfig={holdConfig}
+      stale={config.revision !== props.config.revision}
+    />
+  );
+}
+function BoardView({
+  holdConfig,
+  stale,
+  environmentId: environment,
+  config,
+  busy,
+  apply,
+
   onExit,
   activeKey,
   rowsRef,
@@ -192,16 +274,8 @@ export function DesktopThreadBoard({
   getRowProps,
   handleNewThread,
   draftProps,
-}: BoardControls & {
-  activeKey: string | null;
-  rowsRef: { current: readonly string[] };
-  onJump: (key: string) => void;
-  handleNewThread: NewThreadHandler;
-  draftProps: ComponentProps<typeof SidebarDraftBlock>;
-  lookups: ReturnType<typeof useSidebarLookups>;
-  visible: readonly EnvironmentThreadShell[];
-  getRowProps: (thread: EnvironmentThreadShell) => ComponentProps<typeof SidebarThreadRow>;
-}) {
+}: BoardProps &
+  SharedBoard & { holdConfig: (config: SharedBoard["config"] | null) => void; stale: boolean }) {
   const inputRef = useRef<HTMLInputElement>(null);
   const searchQuery = normalizeThreadSearchQuery(query);
   const searching = searchQuery.length > 0;
@@ -220,9 +294,6 @@ export function DesktopThreadBoard({
   const environmentOptions = environments
     .filter((e) => !excluded.has(e.environmentId))
     .map((e) => ({ id: e.environmentId, label: e.label }));
-  const environment = environmentOptions.some((e) => e.id === filters.environment)
-    ? filters.environment
-    : "";
   const groups = (scope.scopedProjectKeys ? scope.projectGroups : projectGroups).filter(
     (group) =>
       !environment || group.memberProjectRefs.some((ref) => ref.environmentId === environment),
@@ -240,12 +311,67 @@ export function DesktopThreadBoard({
     ),
   );
   const gt = useGT();
-  const [board, save] = useLocalStorage(boardKey, initialBoard, ThreadBoard);
+  const [legacy] = useLocalStorage(boardKey, initialBoard, ThreadBoard);
+  const oldColumns = legacyBoardColumns(legacy, (i) => gt`Column ${{ number: i + 1 }}`);
+  const [resolved, resolve] = useLocalStorage(
+    "t3:board:migration:" +
+      environment +
+      ":" +
+      Hash.string(JSON.stringify([oldColumns, legacy.positions])),
+    [] as readonly string[],
+    migrationKeys,
+  );
+  const [review, setReview] = useState(false);
+  const [preferences, save] = useLocalStorage(
+    "t3:board:view:" + environment,
+    {
+      vertical: legacy.vertical,
+      collapsed: legacy.collapsed
+        ?.filter((index) => legacy.names[index] !== undefined)
+        .map((index) => legacyBoardId(legacy, index)),
+    },
+    viewPreferences,
+  );
+  const collapseKey = (index: number) => config.columns[index]?.group.id ?? "";
+  const [targets, saveTargets] = useDraftTargets(environment);
+  const { jobs, checks } = useBoardJobs();
+  const board = {
+    ...projectThreadBoard(config, threads, environment, gt`Other threads`),
+    vertical: preferences.vertical,
+    jobs,
+    checks,
+  };
+  const move = useBoardMove(environment, config);
+  const inspect = useAtomCommand(serverEnvironment.boardInspect);
+  const [remove, setRemove] = useState<{ index: number; members: BoardMembers } | null>(null);
+  const groupId = (index: number) => config.columns[index]!.group.id;
+  const reorder = (source: number, target: number) => {
+    if (source === target || !config.columns[target]) return;
+    const groupIds = config.columns.map((c) => c.group.id);
+    groupIds.splice(target, 0, ...groupIds.splice(source, 1));
+    void apply({ type: "reorder", groupIds });
+  };
+  const migration =
+    Object.keys(legacy.positions).length === 0
+      ? []
+      : visible.flatMap((thread) => {
+          if (thread.environmentId !== environment) return [];
+          const key = scopedThreadKey(scopeThreadRef(environment, thread.id));
+          if (resolved.includes(key)) return [];
+          const item = boardMigration(legacy, config, key, thread.group ?? null);
+          if (item.status === "none" || item.status === "matched") return [];
+          return [{ key, thread, item }];
+        });
+  const differences =
+    JSON.stringify(oldColumns) !== JSON.stringify(config.columns) &&
+    !resolved.includes("config") &&
+    (legacy.names.some(Boolean) || !!legacy.rules || !!legacy.order);
+
   const addThread = (index: number) => {
     const onPickThreadProject = async (ref: ScopedProjectRef) => {
+      if (ref.environmentId !== environment) return;
       const opened = await handleNewThread(ref);
-      if (opened)
-        save((b) => ({ ...b, draftColumns: { ...b.draftColumns, [opened.draftId]: index } }));
+      if (opened) saveTargets((b) => ({ ...b, [opened.draftId]: groupId(index) }));
     };
     const choices = groups
       .filter((group) => !project || group.projectKey === project)
@@ -331,12 +457,13 @@ export function DesktopThreadBoard({
   const failed = useOlderSettledShelfGrowth(shelf, settled.filter(shelf.isListed));
   const unloaded = searching ? 0 : shelf.unloadedCount(threads);
   const updateStatuses = (statuses: readonly BoardStatus[]) => setFilters({ ...filters, statuses });
-  const dragging = useRef<string | number | null>(null);
+  const dragging = useRef<{ thread: EnvironmentThreadShell; source: number } | number | null>(null);
   const [over, setOver] = useState<number | null>(null);
-  const cardDrag = (key: string, renaming: boolean) => ({
-    draggable: !renaming,
+  const cardDrag = (thread: EnvironmentThreadShell, source: number, renaming: boolean) => ({
+    draggable: !renaming && !busy,
     onDragStart: (event: DragEvent) => {
-      dragging.current = key;
+      const key = scopedThreadKey(scopeThreadRef(environment, thread.id));
+      dragging.current = { thread, source };
       event.dataTransfer.setData("application/x-t3-board", key);
       event.dataTransfer.effectAllowed = "move";
     },
@@ -362,16 +489,23 @@ export function DesktopThreadBoard({
       event.preventDefault();
       dragging.current = null;
       setOver(null);
-      save((b) => {
-        if (typeof key === "number") return reorderColumn(b, key, index);
-        const next = moveCard(b, key, index);
-        return switcher && next !== b && next.collapsed?.includes(index)
-          ? { ...next, collapsed: next.collapsed.filter((i) => i !== index) }
-          : next;
+      if (busy) return;
+      if (typeof key === "number") {
+        reorder(key, index);
+        return;
+      }
+      if (key.source === index) return;
+      void move(key.thread, config.columns[index]?.group ?? null, true).then((ok) => {
+        if (ok && switcher)
+          save((b) => ({ ...b, collapsed: b.collapsed?.filter((i) => i !== collapseKey(index)) }));
       });
     },
   });
-  const [workflow, setWorkflow] = useState<{ index: number; rule: ColumnRule } | null>(null);
+  const [workflow, updateWorkflow] = useState<{ index: number; rule: ColumnRule } | null>(null);
+  function setWorkflow(value: typeof workflow) {
+    holdConfig(value ? config : null);
+    updateWorkflow(value);
+  }
   const workflowColumn = columns.find((c) => c.index === workflow?.index);
   const [editing, setEditing] = useState<number | null>(null);
   const searchField = (
@@ -414,12 +548,36 @@ export function DesktopThreadBoard({
       )}
     </InputGroup>
   );
-  const rowKeys = [
-    ...drafts.map((id) => `draft:${id}`),
-    ...columns.flatMap((c) => c.cards.map((card) => card.key)),
-  ];
+  const addThreadButton = (index: number) => (
+    <SharedTooltipTrigger
+      label={gt`Add thread`}
+      render={
+        <Button
+          size={switcher ? "icon-xs" : "icon-sm"}
+          variant="ghost-muted"
+          aria-label={gt`Add thread`}
+          onClick={() => addThread(index)}
+        />
+      }
+    >
+      <PlusIcon />
+    </SharedTooltipTrigger>
+  );
+  const draftsByColumn = Map.groupBy(drafts, (id) =>
+    Math.max(
+      0,
+      config.columns.findIndex((c) => c.group.id === targets[id]),
+    ),
+  );
+  const rowKeys = columns.flatMap(({ index, cards }) => [
+    ...(draftsByColumn.get(index) ?? []).map((id) => `draft:${id}`),
+    ...cards.map((card) => card.key),
+  ]);
   const registerRows = () => {
     rowsRef.current = rowKeys;
+    return () => {
+      rowsRef.current = [];
+    };
   };
   const [restoreScroll] = useState(() => (node: HTMLDivElement | null) => {
     if (!node) return;
@@ -481,45 +639,51 @@ export function DesktopThreadBoard({
                   : gt`No threads found`}
             </p>
           )}
-          {columns.map(({ index, name, cards }, position) => {
-            const ids = position === 0 ? drafts : [];
+          {columns.map(({ index, name, cards }) => {
+            const ids = draftsByColumn.get(index) ?? [];
             const count = cards.length + ids.length;
 
             const current =
               cards.some((c) => c.key === activeKey) ||
               ids.some((id) => `draft:${id}` === activeKey);
             const collapsed =
-              count > 0 && !searching && !current && board.collapsed?.includes(index);
+              count > 0 &&
+              !searching &&
+              !current &&
+              preferences.collapsed?.includes(collapseKey(index));
             return (
               <section
                 key={index}
                 {...columnDrop(index)}
                 className={`mb-2 rounded-lg ${over === index ? "bg-primary/10 ring-1 ring-primary/50" : ""}`}
               >
-                <button
-                  type="button"
-                  aria-expanded={!collapsed}
-                  disabled={!count || current || searching}
-                  className="flex w-full items-center gap-1.5 rounded-md px-1.5 py-2 text-xs font-medium text-muted-foreground enabled:hover:bg-accent"
-                  onClick={() =>
-                    save((b) => ({
-                      ...b,
-                      collapsed: collapsed
-                        ? b.collapsed?.filter((i) => i !== index)
-                        : [...(b.collapsed ?? []), index],
-                    }))
-                  }
-                >
-                  <ChevronDownIcon className={collapsed ? "size-3 -rotate-90" : "size-3"} />
-                  <span className="truncate">{name}</span>
-                  {board.rules?.[index] && (
-                    <WorkflowIcon
-                      className="size-3.5 shrink-0 text-primary"
-                      aria-label={gt`Column workflow`}
-                    />
-                  )}
-                  <span className="ms-auto tabular-nums">{count}</span>
-                </button>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    aria-expanded={!collapsed}
+                    disabled={!count || current || searching}
+                    className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md px-1.5 py-2 text-xs font-medium text-muted-foreground enabled:hover:bg-accent"
+                    onClick={() =>
+                      save((b) => ({
+                        ...b,
+                        collapsed: collapsed
+                          ? b.collapsed?.filter((i) => i !== collapseKey(index))
+                          : [...(b.collapsed ?? []), collapseKey(index)],
+                      }))
+                    }
+                  >
+                    <ChevronDownIcon className={collapsed ? "size-3 -rotate-90" : "size-3"} />
+                    <span className="truncate">{name}</span>
+                    {board.rules?.[index] && (
+                      <WorkflowIcon
+                        className="size-3.5 shrink-0 text-primary"
+                        aria-label={gt`Column workflow`}
+                      />
+                    )}
+                    <span className="ms-auto tabular-nums">{count}</span>
+                  </button>
+                  {config.columns[index] && addThreadButton(index)}
+                </div>
                 {!count ? (
                   <div className="rounded-md border border-dashed px-2 py-2 text-center text-xs text-muted-foreground">{gt`Drop a thread here`}</div>
                 ) : (
@@ -533,7 +697,7 @@ export function DesktopThreadBoard({
                       {cards.map(({ key, thread }) => {
                         const row = getRowProps(thread);
                         return (
-                          <ul key={key} {...cardDrag(key, row.isRenaming)}>
+                          <ul key={key} {...cardDrag(thread, index, row.isRenaming)}>
                             <SidebarThreadRow {...row} />
                           </ul>
                         );
@@ -545,11 +709,94 @@ export function DesktopThreadBoard({
             );
           })}
         </div>
+        <SidebarChromeFooter isElectron={isElectron} />
       </div>
     );
   }
   return (
     <main ref={registerRows} className="flex h-dvh min-w-0 flex-1 flex-col bg-background">
+      {remove && (
+        <Dialog
+          open
+          onOpenChange={(v) => {
+            if (!v) setRemove(null);
+          }}
+        >
+          <DialogPopup>
+            <DialogHeader>
+              <DialogTitle>
+                {gt`Remove column`} · {board.names[remove.index]}
+              </DialogTitle>
+              <DialogDescription>{gt`Threads to ungroup: ${{ count: remove.members.count }}. Their history will be kept. The workflow and links to this column will be removed.`}</DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setRemove(null)}>{gt`Cancel`}</Button>
+              <Button
+                variant="destructive"
+                disabled={busy}
+                onClick={() =>
+                  void apply({
+                    type: "remove",
+                    groupId: groupId(remove.index),
+                    expectedMembers: remove.members,
+                  }).then(() => setRemove(null))
+                }
+              >{gt`Remove column`}</Button>
+            </DialogFooter>
+          </DialogPopup>
+        </Dialog>
+      )}
+      {review && (
+        <Dialog open onOpenChange={setReview}>
+          <DialogPopup>
+            <DialogHeader>
+              <DialogTitle>{gt`Review old board`}</DialogTitle>
+              <DialogDescription>{gt`Only selected cards will move. Workflows will not run.`}</DialogDescription>
+            </DialogHeader>
+            <DialogPanel>
+              {differences && (
+                <div>
+                  <p>{gt`Shared columns differ from your old board.`}</p>
+                  {oldColumns.map((c) => (
+                    <p key={c.group.id}>
+                      {c.group.name} · {c.rule?.prompt} · {c.rule?.condition}
+                    </p>
+                  ))}
+                  <Button
+                    onClick={() => resolve((v) => [...v, "config"])}
+                  >{gt`Keep shared columns`}</Button>
+                </div>
+              )}
+              {migration.map(({ thread, item, key }) => {
+                const done = () => resolve((v) => [...v, key]);
+                return (
+                  <div key={key} className="space-y-2 border-b py-3 text-sm">
+                    <strong>{thread.title}</strong>
+                    <p>
+                      {thread.group?.name ?? gt`Ungrouped`} →{" "}
+                      {legacy.names[legacy.positions[key]!] ||
+                        gt`Column ${{ number: legacy.positions[key]! + 1 }}`}
+                    </p>
+                    <Button variant="outline" onClick={done}>{gt`Keep current group`}</Button>
+                    {item.group ? (
+                      <Button
+                        onClick={async () => {
+                          if (await move(thread, item.group, false)) done();
+                        }}
+                      >{gt`Use old column`}</Button>
+                    ) : (
+                      <p>{gt`Old column unavailable. Choose a column from the card menu.`}</p>
+                    )}
+                  </div>
+                );
+              })}
+            </DialogPanel>
+            <DialogFooter>
+              <Button onClick={() => setReview(false)}>{gt`Close`}</Button>
+            </DialogFooter>
+          </DialogPopup>
+        </Dialog>
+      )}
       {workflow && workflowColumn && (
         <Dialog
           open
@@ -571,7 +818,7 @@ export function DesktopThreadBoard({
                     {field === "prompt" ? gt`Entry prompt` : gt`AI success condition`}
                     <Textarea
                       rows={3}
-                      maxLength={field === "condition" ? 16000 : undefined}
+                      maxLength={16000}
                       value={workflow.rule[field]}
                       onChange={(e) =>
                         setWorkflow({
@@ -599,7 +846,7 @@ export function DesktopThreadBoard({
                       >
                         <option value={-1}>{gt`Stay in this column`}</option>
                         {columns
-                          .filter((c) => c.index !== workflow.index)
+                          .filter((c) => c.index !== workflow.index && config.columns[c.index])
                           .map((c) => (
                             <option key={c.index} value={c.index}>
                               {c.name}
@@ -613,17 +860,30 @@ export function DesktopThreadBoard({
             </DialogPanel>
             <DialogFooter>
               <Button variant="outline" onClick={() => setWorkflow(null)}>{gt`Cancel`}</Button>
+              {stale && (
+                <p role="alert">{gt`Board change failed. Check the latest version and try again.`}</p>
+              )}
               <Button
+                disabled={stale || busy}
                 onClick={() => {
                   const { index, rule } = workflow;
-                  save((b) =>
-                    setColumnRule(b, index, {
-                      ...rule,
-                      prompt: rule.prompt.trim(),
-                      condition: rule.condition.trim(),
-                    }),
-                  );
-                  setWorkflow(null);
+                  const prompt = rule.prompt.trim(),
+                    condition = rule.condition.trim();
+                  void apply({
+                    type: "rule",
+                    groupId: groupId(index),
+                    rule:
+                      prompt || condition
+                        ? {
+                            prompt,
+                            condition,
+                            pass: config.columns[rule.pass]?.group.id ?? null,
+                            fail: config.columns[rule.fail]?.group.id ?? null,
+                          }
+                        : null,
+                  }).then((ok) => {
+                    if (ok) setWorkflow(null);
+                  });
                 }}
               >{gt`Save`}</Button>
             </DialogFooter>
@@ -668,10 +928,15 @@ export function DesktopThreadBoard({
             <Button
               size="icon-sm"
               variant="ghost-muted"
+              disabled={busy}
               aria-label={gt`Add column`}
               onClick={() => {
-                setEditing(columns.length);
-                save((b) => editColumn(b, b.names.length, ""));
+                void apply({
+                  type: "add",
+                  column: {
+                    group: { id: randomUUID(), name: gt`Column ${{ number: columns.length }}` },
+                  },
+                });
               }}
             />
           }
@@ -700,6 +965,13 @@ export function DesktopThreadBoard({
       </div>
       <div className="flex flex-wrap items-center gap-2 px-4 pt-3">
         <div className="w-64 max-w-full">{searchField}</div>
+        {(migration.length > 0 || differences) && (
+          <Button
+            size="compact"
+            variant="outline"
+            onClick={() => setReview(true)}
+          >{gt`Review old board`}</Button>
+        )}
         <BoardFilter
           project
           value={project}
@@ -810,7 +1082,8 @@ export function DesktopThreadBoard({
               <button
                 type="button"
                 className="cursor-grab rounded p-1 text-muted-foreground hover:bg-accent active:cursor-grabbing"
-                draggable
+                draggable={!busy && !!config.columns[index]}
+                disabled={busy || !config.columns[index]}
                 aria-label={gt`Drag to reorder columns`}
                 onDragStart={(e) => {
                   dragging.current = index;
@@ -827,7 +1100,7 @@ export function DesktopThreadBoard({
                   if (e.key !== previous && e.key !== next) return;
                   e.preventDefault();
                   const target = columns[position + (e.key === previous ? -1 : 1)];
-                  if (target) save((b) => reorderColumn(b, index, target.index));
+                  if (target) reorder(index, target.index);
                 }}
               >
                 <GripVerticalIcon className="size-4 pointer-events-none" />
@@ -852,7 +1125,8 @@ export function DesktopThreadBoard({
                     onBlur={(e) => {
                       const value = e.currentTarget.value.trim();
                       setEditing(null);
-                      if (value !== board.names[index]) save((b) => editColumn(b, index, value));
+                      if (value && value !== board.names[index])
+                        void apply({ type: "rename", groupId: groupId(index), name: value });
                     }}
                   />
                 ) : (
@@ -865,49 +1139,47 @@ export function DesktopThreadBoard({
                 <WorkflowIcon className="size-4 text-primary" aria-label={gt`Column workflow`} />
               )}
               <span className="text-xs text-muted-foreground tabular-nums">
-                {cards.length + (position === 0 ? drafts.length : 0)}
+                {cards.length + (draftsByColumn.get(index)?.length ?? 0)}
               </span>
-              <SharedTooltipTrigger
-                label={gt`Add thread`}
-                render={
-                  <Button
-                    size="icon-sm"
-                    variant="ghost-muted"
-                    aria-label={gt`Add thread`}
-                    onClick={() => addThread(index)}
-                  />
-                }
-              >
-                <PlusIcon />
-              </SharedTooltipTrigger>
-              <Menu>
-                <MenuTrigger
-                  render={<Button size="icon-sm" variant="ghost-muted" aria-label={gt`More`} />}
-                >
-                  <EllipsisIcon />
-                </MenuTrigger>
-                <MenuPopup align="end" finalFocus={editing === index ? false : undefined}>
-                  <MenuItem
-                    onClick={() => setWorkflow({ index, rule: board.rules?.[index] ?? emptyRule })}
+              {config.columns[index] && addThreadButton(index)}
+              {config.columns[index] && (
+                <Menu>
+                  <MenuTrigger
+                    render={<Button size="icon-sm" variant="ghost-muted" aria-label={gt`More`} />}
                   >
-                    <WorkflowIcon />
-                    {gt`Column workflow`}
-                  </MenuItem>
-                  <MenuItem onClick={() => setEditing(index)}>
-                    <PencilIcon />
-                    <T>Edit</T>
-                  </MenuItem>
-                  <MenuItem
-                    disabled={columns.length === 1}
-                    variant="destructive"
-                    aria-label={gt`Remove column`}
-                    onClick={() => save((b) => editColumn(b, index, null))}
-                  >
-                    <Trash2Icon />
-                    <T>Delete</T>
-                  </MenuItem>
-                </MenuPopup>
-              </Menu>
+                    <EllipsisIcon />
+                  </MenuTrigger>
+                  <MenuPopup align="end" finalFocus={editing === index ? false : undefined}>
+                    <MenuItem
+                      onClick={() =>
+                        setWorkflow({ index, rule: board.rules?.[index] ?? emptyRule })
+                      }
+                    >
+                      <WorkflowIcon />
+                      {gt`Column workflow`}
+                    </MenuItem>
+                    <MenuItem onClick={() => setEditing(index)}>
+                      <PencilIcon />
+                      <T>Edit</T>
+                    </MenuItem>
+                    <MenuItem
+                      disabled={busy || config.columns.length === 1}
+                      variant="destructive"
+                      aria-label={gt`Remove column`}
+                      onClick={async () => {
+                        const result = await inspect({
+                          environmentId: environment,
+                          input: { groupId: groupId(index) },
+                        });
+                        if (result._tag === "Success") setRemove({ index, members: result.value });
+                      }}
+                    >
+                      <Trash2Icon />
+                      <T>Delete</T>
+                    </MenuItem>
+                  </MenuPopup>
+                </Menu>
+              )}
             </div>
             <div
               ref={restoreScroll}
@@ -918,12 +1190,11 @@ export function DesktopThreadBoard({
                   : "min-h-0 flex-1 space-y-2 overflow-y-auto"
               }
             >
-              {position === 0 &&
-                drafts.map((id) => (
-                  <ul key={id} className="min-w-0 rounded-lg border bg-background p-1 shadow-xs">
-                    <SidebarDraftBlock {...draftProps} draftIds={[id]} hideDivider />
-                  </ul>
-                ))}
+              {draftsByColumn.get(index)?.map((id) => (
+                <ul key={id} className="min-w-0 rounded-lg border bg-background p-1 shadow-xs">
+                  <SidebarDraftBlock {...draftProps} draftIds={[id]} hideDivider />
+                </ul>
+              ))}
               {cards.map(({ key, thread, running }) => {
                 const check = board.checks?.[key];
                 const waiting = thread.hasPendingUserInput || thread.hasActionableProposedPlan;
@@ -940,7 +1211,7 @@ export function DesktopThreadBoard({
                 return (
                   <article
                     key={key}
-                    {...cardDrag(key, row.isRenaming)}
+                    {...cardDrag(thread, index, row.isRenaming)}
                     onContextMenu={(event) => {
                       if (event.defaultPrevented || row.isRenaming) return;
                       event.preventDefault();
@@ -969,6 +1240,40 @@ export function DesktopThreadBoard({
                         }
                       />
                     </ul>
+                    <div className="flex items-center px-2 text-xs text-muted-foreground">
+                      <span className="min-w-0 flex-1 truncate" dir="auto">
+                        {thread.group?.name ?? gt`Ungrouped`}
+                      </span>
+                      <Menu>
+                        <MenuTrigger
+                          render={
+                            <Button
+                              size="icon-xs"
+                              variant="ghost-muted"
+                              disabled={busy}
+                              aria-label={gt`Move thread`}
+                            />
+                          }
+                        >
+                          <EllipsisIcon />
+                        </MenuTrigger>
+                        <MenuPopup>
+                          {columns.map((c) => (
+                            <MenuItem
+                              key={c.index}
+                              disabled={
+                                c.index === index && (!thread.group || !!config.columns[index])
+                              }
+                              onClick={() =>
+                                void move(thread, config.columns[c.index]?.group ?? null, true)
+                              }
+                            >
+                              {config.columns[c.index] ? c.name : gt`Ungrouped`}
+                            </MenuItem>
+                          ))}
+                        </MenuPopup>
+                      </Menu>
+                    </div>
                     {board.jobs?.[key] && (waiting || thread.hasPendingApprovals) ? (
                       <p className="px-2 pb-1 text-xs text-muted-foreground">
                         {thread.hasPendingApprovals

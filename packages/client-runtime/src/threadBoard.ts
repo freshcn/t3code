@@ -1,3 +1,8 @@
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
+import type { BoardColumn, BoardConfigV1 } from "@t3tools/contracts/threadBoard";
+import * as Hash from "effect/Hash";
+export { boardStepCurrent, commitBoardMove } from "./state/threadBoard.ts";
 import * as Schema from "effect/Schema";
 import { scopeThreadRef, scopedThreadKey } from "./environment/index.ts";
 import type { EnvironmentThreadShell } from "./state/models.ts";
@@ -108,16 +113,6 @@ function columnOrder(board: ThreadBoard) {
   );
 }
 
-export function reorderColumn(board: ThreadBoard, source: number, target: number): ThreadBoard {
-  const order = columnOrder(board);
-  const from = order.indexOf(source);
-  const to = order.indexOf(target);
-  if (from < 0 || to < 0 || from === to) return board;
-  order.splice(from, 1);
-  order.splice(to, 0, source);
-  return { ...board, order };
-}
-
 export function boardColumns(
   board: ThreadBoard,
   threads: readonly EnvironmentThreadShell[],
@@ -164,24 +159,12 @@ export function boardColumns(
   for (const column of columns) column.cards.sort((a, b) => Number(b.running) - Number(a.running));
   return { columns: columnOrder(board).map((index) => columns[index]!), counts, settled };
 }
-export function setBoardJob(board: ThreadBoard, key: string, job?: BoardJob): ThreadBoard {
+
+function setBoardJob(board: ThreadBoard, key: string, job?: BoardJob): ThreadBoard {
   const jobs = { ...board.jobs };
   if (job) jobs[key] = job;
   else delete jobs[key];
   return { ...board, jobs };
-}
-
-export function setColumnRule(board: ThreadBoard, index: number, rule: ColumnRule): ThreadBoard {
-  const rules = { ...board.rules };
-  if (rule.prompt || rule.condition) rules[index] = rule;
-  else delete rules[index];
-  const jobs = Object.fromEntries(
-    Object.entries(board.jobs ?? {}).filter(([key]) => (board.positions[key] ?? 0) !== index),
-  );
-  const checks = Object.fromEntries(
-    Object.entries(board.checks ?? {}).filter(([key]) => (board.positions[key] ?? 0) !== index),
-  );
-  return { ...board, rules, jobs, checks };
 }
 
 export function boardEntryPrompt(rule: ColumnRule, label: string, guidance: string) {
@@ -211,14 +194,6 @@ export function moveCard(
 ): ThreadBoard {
   if ((board.positions[key] ?? 0) === index) return board;
   return enterColumn(board, key, index, path);
-}
-
-export function placeBoardDraft(board: ThreadBoard, draftId: string, key: string): ThreadBoard {
-  const index = board.draftColumns?.[draftId];
-  if (index === undefined) return board;
-  const draftColumns = { ...board.draftColumns };
-  delete draftColumns[draftId];
-  return enterColumn({ ...board, draftColumns }, key, index, []);
 }
 
 function enterColumn(
@@ -257,53 +232,79 @@ export function finishBoardStep(
   if (!job || !rule) return board;
   const target = check.verdict === "PASS" ? rule.pass : check.verdict === "FAIL" ? rule.fail : -1;
   const next =
-    target < 0 || job.path.includes(target)
+    check.verdict === "PENDING"
       ? setBoardJob(board, key, { ...job, stage: "judge", previousRun: check.runId })
-      : moveCard(board, key, target, job.path);
+      : target < 0 || job.path.includes(target)
+        ? setBoardJob(board, key, undefined)
+        : moveCard(board, key, target, job.path);
   return { ...next, checks: { ...next.checks, [key]: check } };
 }
-export function editColumn(board: ThreadBoard, index: number, name: string | null): ThreadBoard {
-  const names = [...board.names];
-  if (name !== null) {
-    names[index] = name.trim();
-    return { ...board, names: [names[0]!, ...names.slice(1)] };
-  }
-  if (names.length === 1) return board;
-  names.splice(index, 1);
-  const positions: Record<string, number> = {};
-  for (const [key, i] of Object.entries(board.positions)) {
-    const next = i === index ? 0 : i > index ? i - 1 : i;
-    if (next) positions[key] = next;
-  }
-  const remap = (i: number) => (i === index ? -1 : i > index ? i - 1 : i);
-  const rules: Record<string, ColumnRule> = {};
-  for (const [id, rule] of Object.entries(board.rules ?? {})) {
-    if (+id !== index)
-      rules[remap(+id)] = { ...rule, pass: remap(rule.pass), fail: remap(rule.fail) };
-  }
-  const jobs: Record<string, BoardJob> = {};
-  for (const [key, job] of Object.entries(board.jobs ?? {})) {
-    if ((board.positions[key] ?? 0) !== index) jobs[key] = { ...job, path: job.path.map(remap) };
-  }
-  const order = columnOrder(board)
-    .filter((id) => id !== index)
-    .map(remap);
-  const draftColumns = Object.fromEntries(
-    Object.entries(board.draftColumns ?? {})
-      .filter(([, i]) => i !== index)
-      .map(([id, i]) => [id, remap(i)]),
-  );
+export function legacyBoardId(board: ThreadBoard, index: number) {
+  return `legacy_${index}_${Hash.string(board.names[index]!.trim()).toString(36)}`;
+}
+
+export function legacyBoardColumns(
+  board: ThreadBoard,
+  fallback: (index: number) => string,
+): readonly BoardColumn[] {
+  return columnOrder(board).map((index) => {
+    const group = {
+      id: legacyBoardId(board, index),
+      name: board.names[index]!.trim() || fallback(index),
+    };
+    const rule = board.rules?.[index];
+    if (!rule) return { group };
+    const target = (to: number) =>
+      to !== index && board.names[to] !== undefined ? legacyBoardId(board, to) : null;
+    return { group, rule: { ...rule, pass: target(rule.pass), fail: target(rule.fail) } };
+  });
+}
+
+export function boardMigration(
+  board: ThreadBoard,
+  config: BoardConfigV1,
+  key: string,
+  current: ThreadGroup | null | undefined,
+) {
+  const index = board.positions[key];
+  if (index === undefined) return { status: "none", group: null } as const;
+  if (current === undefined || board.names[index] === undefined)
+    return { status: "pending", group: null } as const;
+  const id = legacyBoardId(board, index);
+  const group = config.columns.find((column) => column.group.id === id)?.group;
+  if (!group) return { status: "pending", group: null } as const;
   return {
-    ...board,
-    names: [names[0]!, ...names.slice(1)],
-    checks: Object.fromEntries(
-      Object.entries(board.checks ?? {}).filter(([key]) => (board.positions[key] ?? 0) !== index),
-    ),
-    positions,
+    status: current === null ? "move" : current.id === id ? "matched" : "conflict",
+    group,
+  } as const;
+}
+
+export function projectThreadBoard(
+  config: BoardConfigV1,
+  threads: readonly Pick<EnvironmentThreadShell, "environmentId" | "id" | "group">[],
+  environmentId: EnvironmentId,
+  inboxLabel: string,
+): ThreadBoard {
+  const ids = new Map(config.columns.map(({ group }, index) => [group.id, index]));
+  const target = (id: string | null) => (id === null ? -1 : (ids.get(id) ?? -1));
+  const positions: Record<string, number> = {};
+  for (const thread of threads) {
+    if (thread.environmentId !== environmentId) continue;
+    positions[scopedThreadKey(scopeThreadRef(environmentId, thread.id))] =
+      ids.get(thread.group?.id ?? "") ?? config.columns.length;
+  }
+  const rules: Record<string, ColumnRule> = {};
+  config.columns.forEach(({ rule }, index) => {
+    if (rule) rules[index] = { ...rule, pass: target(rule.pass), fail: target(rule.fail) };
+  });
+  return {
+    names: [
+      config.columns[0]!.group.name,
+      ...config.columns.slice(1).map(({ group }) => group.name),
+      inboxLabel,
+    ],
     rules,
-    jobs,
-    order,
-    collapsed: board.collapsed?.filter((id) => id !== index).map(remap),
-    draftColumns,
+    positions,
+    order: Array.from({ length: config.columns.length + 1 }, (_, index) => index),
   };
 }

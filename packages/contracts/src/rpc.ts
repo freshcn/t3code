@@ -1,4 +1,12 @@
 import {
+  BoardApplyInput,
+  BoardConfigV1,
+  BoardError,
+  BoardInspectInput,
+  BoardMembers,
+  BoardSnapshot,
+} from "./threadBoard.ts";
+import {
   OrchestrationV2SearchThreadError,
   OrchestrationV2SearchThreadInput,
   OrchestrationV2SearchThreadResult,
@@ -706,6 +714,9 @@ export const WS_METHODS = {
   serverCheckOtlpEndpoint: "server.checkOtlpEndpoint",
   serverSetTelemetryTier: "server.setTelemetryTier",
   serverReportClientError: "server.reportClientError",
+  boardWatch: "board.watch",
+  boardInspect: "board.inspect",
+  boardApply: "board.apply",
   evaluateBoard: "server.evaluateBoard",
   serverListTextGeneratorModels: "server.listTextGeneratorModels",
   serverPrepareTriage: "server.prepareTriage",
@@ -1355,6 +1366,25 @@ const WsServerReportClientErrorRpc = Rpc.make(WS_METHODS.serverReportClientError
   payload: ServerReportClientErrorInput,
   success: Schema.Boolean,
   error: EnvironmentAuthorizationError,
+});
+
+const WsBoardWatchRpc = Rpc.make(WS_METHODS.boardWatch, {
+  payload: Schema.Struct({}),
+  success: BoardSnapshot,
+  stream: true,
+  error: Schema.Union([BoardError, EnvironmentAuthorizationError]),
+});
+
+const WsBoardInspectRpc = Rpc.make(WS_METHODS.boardInspect, {
+  payload: BoardInspectInput,
+  success: BoardMembers,
+  error: Schema.Union([BoardError, EnvironmentAuthorizationError]),
+});
+
+const WsBoardApplyRpc = Rpc.make(WS_METHODS.boardApply, {
+  payload: BoardApplyInput,
+  success: BoardConfigV1,
+  error: Schema.Union([BoardError, EnvironmentAuthorizationError]),
 });
 
 const WsEvaluateBoardRpc = Rpc.make(WS_METHODS.evaluateBoard, {
@@ -2917,6 +2947,9 @@ export const WsRpcGroup = RpcGroup.make(
   WsServerCheckOtlpEndpointRpc,
   WsServerSetTelemetryTierRpc,
   WsServerReportClientErrorRpc,
+  WsBoardWatchRpc,
+  WsBoardInspectRpc,
+  WsBoardApplyRpc,
   WsEvaluateBoardRpc,
   WsServerListTextGeneratorModelsRpc,
   WsServerPrepareTriageRpc,

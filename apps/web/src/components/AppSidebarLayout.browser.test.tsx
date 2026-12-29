@@ -2,6 +2,25 @@ import { page, userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import "~/index.css";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { BoardAccess } from "./BoardAccess";
+const enable = vi.hoisted(() => vi.fn());
+vi.mock(import("../state/session"), async (original) => {
+  const actual = await original();
+  const granted = (id: string | null) => id === "primary";
+  return { ...actual, useEnvironmentScope: granted, readEnvironmentScope: granted };
+});
+vi.mock(import("../state/environments"), async (original) => {
+  const actual = await original();
+  const { EnvironmentId } = await import("@t3tools/contracts/baseSchemas");
+  return {
+    ...actual,
+    useConnectedEnvironmentIds: () => [
+      EnvironmentId.make("primary"),
+      EnvironmentId.make("secondary"),
+    ],
+  };
+});
 
 import { act, render, stubGlobal } from "../../test/render";
 import { SidebarFooter, SidebarMenu, SidebarMenuButton, SidebarMenuItem } from "./ui/sidebar";
@@ -14,10 +33,34 @@ vi.mock(import("../state/server"), async (original) => {
   const keybindings = compileResolvedKeybindingsConfig([
     { key: "mod+b", command: "sidebar.toggle", when: "!terminalFocus" },
   ]);
-  return { ...actual, primaryServerKeybindingsAtom: Atom.make(keybindings) };
+  const { Effect } = await import("effect");
+  const disabled = Atom.make({ threadGroupsEnabled: false });
+
+  return {
+    ...actual,
+    primaryServerKeybindingsAtom: Atom.make(keybindings),
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      settingsValueAtom: (() => disabled) as never,
+      updateSettings: {
+        ...actual.serverEnvironment.updateSettings,
+
+        run: ((_registry: unknown, input: unknown) => {
+          return enable(input) === "fail" ? Effect.fail("denied") : Effect.void;
+        }) as never,
+      },
+    },
+  };
 });
 // The thread list needs live environments; the shortcut lives in the shell around it.
-vi.mock(import("./Sidebar"), () => ({ default: (() => null) as never }));
+vi.mock(import("./Sidebar"), () => ({
+  default: (({ onOpenBoard }: { onOpenBoard?: () => void }) =>
+    onOpenBoard ? (
+      <button type="button" onClick={onOpenBoard}>
+        Task board
+      </button>
+    ) : null) as never,
+}));
 
 import { AppSidebarLayout } from "./AppSidebarLayout";
 
@@ -122,4 +165,51 @@ it("disables macOS window dragging in native fullscreen and restores it on exit"
   expect(region()).not.toBe("drag");
   await act(() => setFullscreen(false));
   expect(region()).toBe("drag");
+});
+
+it("offers the board on desktop web and withdraws it in a phone viewport", async () => {
+  await page.viewport(1280, 800);
+  await using screen = await render(
+    <AppSidebarLayout>
+      <div />
+    </AppSidebarLayout>,
+  );
+  const board = screen.getByRole("button", { name: "Task board" });
+  await expect.element(board).toBeVisible();
+  await page.viewport(390, 844);
+  await expect.element(board).not.toBeInTheDocument();
+});
+
+it("confirms enabling groups once on the selected server and closes the dialog on switch", async () => {
+  await page.viewport(1280, 800);
+  const access = (id: string) => (
+    <BoardAccess key={id} environmentId={EnvironmentId.make(id)} label={id} fallback={null}>
+      {() => null}
+    </BoardAccess>
+  );
+  await using screen = await render(access("primary"));
+  const trigger = screen.getByRole("button", { name: "Enable thread groups" });
+  await userEvent.click(trigger);
+  const dialog = page.getByRole("dialog");
+  await expect.element(dialog.getByRole("button", { name: "Cancel" })).toHaveFocus();
+  await userEvent.keyboard("{Escape}");
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(enable).not.toHaveBeenCalled();
+  enable.mockReturnValueOnce("fail");
+  await userEvent.click(trigger);
+  await userEvent.click(dialog.getByRole("button", { name: "Enable thread groups" }));
+  expect(enable).toHaveBeenCalledExactlyOnceWith({
+    environmentId: "primary",
+    input: { patch: { threadGroupsEnabled: true } },
+  });
+  await expect.element(dialog.getByRole("alert")).toBeVisible();
+  await userEvent.click(dialog.getByRole("button", { name: "Enable thread groups" }));
+  await expect.element(dialog.getByRole("button", { name: "Loading" })).toBeDisabled();
+  expect(enable).toHaveBeenCalledTimes(2);
+  await screen.rerender(access("secondary"));
+  await expect.element(dialog).not.toBeInTheDocument();
+  await expect.element(trigger).not.toBeInTheDocument();
+  await expect
+    .element(screen.getByText("Ask a server administrator to enable thread groups."))
+    .toBeVisible();
 });

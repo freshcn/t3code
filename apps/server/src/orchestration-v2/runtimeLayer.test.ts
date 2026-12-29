@@ -3239,6 +3239,128 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     }),
   );
 
+  it.effect("board edits include grouped archived and snoozed members and reject late joins", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const { board } = orchestrator;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      const group = { id: "ship", name: "Ship" };
+      const projectId = ProjectId.make("project-board");
+      yield* seedProject({
+        projectId,
+        title: "Board",
+        workspaceRoot: "/board",
+        defaultModelSelection: null,
+        createdAt: "2026-09-07T00:00:00.000Z",
+      });
+      const init = {
+        requestId: "board-init",
+        expectedRevision: 0,
+        change: { type: "init", columns: [{ group }, { group: { id: "other", name: "Other" } }] },
+      } as const;
+      assert.equal((yield* Effect.flip(board.apply(init))).code, "disabled");
+      yield* settings.updateSettings({ threadGroupsEnabled: true });
+      yield* board.apply(init);
+      const active = ThreadId.make("active-board");
+      const archive = ThreadId.make("archived-board");
+      for (const threadId of [active, archive]) {
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          createdBy: "user",
+          creationSource: "web",
+          commandId: CommandId.make(threadId + "-create"),
+          threadId,
+          projectId,
+          title: "Board member",
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.group.set",
+          threadId,
+          group,
+          expectedGroup: null,
+          commandId: CommandId.make(threadId + "-join"),
+        });
+      }
+      for (const threadId of [active, archive]) {
+        yield* orchestrator.dispatch({
+          type: "thread.group.set",
+          threadId,
+          group: null,
+          expectedGroup: group,
+          commandId: CommandId.make(threadId + "-leave"),
+        });
+      }
+      assert.equal((yield* board.inspect({ groupId: group.id })).count, 0);
+      const empty = yield* board.observe(Effect.void).pipe(Stream.take(1), Stream.runCollect);
+      assert.deepEqual(empty[0]?.config?.columns[0]?.group, group);
+      for (const threadId of [active, archive]) {
+        yield* orchestrator.dispatch({
+          type: "thread.group.set",
+          threadId,
+          group,
+          expectedGroup: null,
+          commandId: CommandId.make(threadId + "-return"),
+        });
+      }
+      yield* orchestrator.dispatch({
+        type: "thread.archive",
+        threadId: archive,
+        commandId: CommandId.make("archive-board"),
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.snooze",
+        threadId: active,
+        snoozedUntil: "2099-07-25T09:00:00.000Z",
+        commandId: CommandId.make("sleep-board"),
+      });
+      const expectedMembers = yield* board.inspect({ groupId: group.id });
+      assert.equal(expectedMembers.count, 2);
+      yield* orchestrator.dispatch({
+        type: "thread.group.set",
+        threadId: active,
+        group: { ...group, name: "Review" },
+        expectedGroup: group,
+        commandId: CommandId.make("rename-board"),
+      });
+      const snapshot = yield* board.observe(Effect.void).pipe(Stream.take(1), Stream.runCollect);
+      assert.equal(snapshot[0]?.config?.columns[0]?.group.name, "Review");
+      yield* board.apply({
+        requestId: "rename",
+        expectedRevision: 2,
+        change: { type: "rename", groupId: group.id, name: "Ready" },
+      });
+      assert.equal((yield* orchestrator.getThreadProjection(archive)).thread.group?.name, "Ready");
+      yield* board.apply({
+        requestId: "remove",
+        expectedRevision: 3,
+        change: { type: "remove", groupId: group.id, expectedMembers },
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.unarchive",
+        threadId: archive,
+        commandId: CommandId.make("unarchive-board"),
+      });
+      for (const id of [active, archive])
+        assert.isNull((yield* orchestrator.getThreadProjection(id)).thread.group ?? null);
+      assert.instanceOf(
+        yield* Effect.flip(
+          orchestrator.dispatch({
+            type: "thread.group.set",
+            threadId: active,
+            group,
+            expectedGroup: null,
+            commandId: CommandId.make("late-board"),
+          }),
+        ),
+        Orchestrator.OrchestratorDispatchError,
+      );
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
   it.effect("applies lifecycle commands idempotently and emits archive/removal shell deltas", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;

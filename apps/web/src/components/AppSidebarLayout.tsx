@@ -1,3 +1,4 @@
+import { useMediaQuery } from "../hooks/useMediaQuery";
 import { useAtomValue } from "@effect/atom-react";
 import { T, Var, useGT } from "gt-react";
 import * as Schema from "effect/Schema";
@@ -532,7 +533,12 @@ export function AppSidebarLayout({
   const [boardWidth, setBoardWidth] = useLocalStorage("t3:desktop:board-width", 260, Schema.Finite);
   const [switchQuery, setSwitchQuery] = useState("");
   const [scrollPositions] = useState(() => new Map<number, { left: number; top: number }>());
-  const boardMode = isElectron && showSidebar && preferBoard;
+  const narrow = useMediaQuery("(max-width: 767px)");
+  const touchOnly = useMediaQuery("(pointer: coarse), (hover: none)");
+  const boardAvailable =
+    isElectron ||
+    (!narrow && !touchOnly && !/Android|iPhone|iPod|Mobile/i.test(navigator.userAgent));
+  const boardMode = boardAvailable && showSidebar && preferBoard;
   const boardHome = boardMode && renderedPathname === "/";
   const switching = boardMode && !boardHome;
   const [sidebarWidth, setSidebarWidth] = useState(readInitialThreadSidebarWidth);
@@ -600,7 +606,7 @@ export function AppSidebarLayout({
             }
           : null
       }
-      {...(isElectron
+      {...(boardAvailable
         ? {
             onOpenBoard: () => {
               setPreferBoard(true);
@@ -613,7 +619,7 @@ export function AppSidebarLayout({
 
   return (
     <PanelAnimationSuppressionProvider value={panelAnimationsSuppressed}>
-      {isElectron && <BoardWorkflow />}
+      {boardAvailable && <BoardWorkflow />}
       <SidebarProvider
         className="h-dvh! min-h-0!"
         data-panel-animations={routePanelAnimationsActive ? "true" : "false"}

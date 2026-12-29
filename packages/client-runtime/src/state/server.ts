@@ -1593,6 +1593,19 @@ export function createServerEnvironmentAtoms<R, E>(
       concurrency: { mode: "singleFlight", key: ({ environmentId }) => environmentId },
     }),
     databaseStorage,
+    boardWatch: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
+      label: "environment-data:server:board-watch",
+      tag: WS_METHODS.boardWatch,
+      idleTtlMs: 0,
+    }),
+    boardApply: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:board-apply",
+      tag: WS_METHODS.boardApply,
+    }),
+    boardInspect: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:board-inspect",
+      tag: WS_METHODS.boardInspect,
+    }),
     databaseCompactionRecommendations,
     reclaimDatabaseSpace,
     storageCleanupReport: createEnvironmentRpcSubscriptionAtomFamily(runtime, {

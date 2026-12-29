@@ -1,3 +1,6 @@
+import { BoardError } from "@t3tools/contracts/threadBoard";
+import { makeBoard } from "../extensions/board/BoardService.ts";
+import { ServerConfig } from "../config.ts";
 import { graphemeSegmenter } from "@t3tools/shared/graphemes";
 
 import {
@@ -611,6 +614,10 @@ export interface OrchestratorV2DispatchResult {
 }
 
 export interface OrchestratorV2Shape {
+  readonly board: Pick<
+    Effect.Success<ReturnType<typeof makeBoard>>,
+    "apply" | "inspect" | "observe"
+  >;
   readonly resumeQueuedRuns: Effect.Effect<number, OrchestratorV2Error>;
   readonly recoverDelegatedTasks: Effect.Effect<void>;
   readonly recoverDelegatedTask: (
@@ -22026,7 +22033,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
 
+  const boardFailure = () =>
+    new BoardError({ code: "storage", message: "Board operation unavailable." });
+  const board = yield* makeBoard(
+    (yield* ServerConfig).stateDir,
+    serverSettings.getSettings.pipe(
+      Effect.mapError(boardFailure),
+      Effect.flatMap((settings) =>
+        settings.threadGroupsEnabled
+          ? Effect.void
+          : Effect.fail(new BoardError({ code: "disabled", message: "Thread groups are off." })),
+      ),
+    ),
+    (groupId) =>
+      Effect.gen(function* () {
+        // One projection read covers both locations, including a thread being archived.
+        const snapshot = yield* projectionStore
+          .getShellSnapshot({ groupId })
+          .pipe(Effect.mapError(boardFailure));
+        return [...snapshot.threads, ...snapshot.archivedThreads].flatMap((row) =>
+          row.group?.id === groupId ? [{ id: row.id, group: row.group }] : [],
+        );
+      }),
+    (command) => dispatchWithReceipt(command).pipe(Effect.mapError(boardFailure)),
+  );
   return OrchestratorV2.of({
+    board,
     resumeQueuedRuns,
     recoverDelegatedTasks,
     recoverDelegatedTask,
@@ -22072,7 +22104,36 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     awaitRestartContinuation: Effect.fn("OrchestratorV2.awaitRestartContinuation")(function (run) {
       return effectOutbox.awaitSettled(`effect:restart-continuation:${run.id}`).pipe(Effect.ignore);
     }),
-    dispatch: dispatchWithReceipt,
+    dispatch: Effect.fn("OrchestratorV2.dispatch")((command) => {
+      const run = dispatchWithReceipt(command);
+      // Forking can copy the source group, so it cannot race a confirmed deletion.
+      if (command.type === "thread.fork") return board.serializeFork(run);
+      if (
+        command.type !== "thread.group.set" &&
+        !(command.type === "thread.create" && command.group)
+      )
+        return run;
+      return board
+        .native(
+          command.group ?? null,
+          command.type === "thread.group.set"
+            ? findThread(command.threadId).pipe(Effect.map((t) => t?.group ?? null))
+            : Effect.succeed(null),
+          run,
+        )
+        .pipe(
+          Effect.catchTags({
+            BoardError: (cause) =>
+              Effect.fail(
+                new OrchestratorDispatchError({
+                  commandId: command.commandId,
+                  commandType: command.type,
+                  cause: cause.message,
+                }),
+              ),
+          }),
+        );
+    }),
     autoArmLimitRecovery: Effect.fn("OrchestratorV2.autoArmLimitRecovery")(function (input) {
       return threadDispatch.withLock(
         input.threadId,
@@ -22450,6 +22511,7 @@ export const layer: Layer.Layer<
   | ProviderSwitchServiceV2
   | ProjectionStoreV2
   | RuntimePolicyV2
+  | ServerConfig
   | ServerSettings.ServerSettingsService
   | TaskFolderStore.TaskFolderStore
   | ThreadForkServiceV2

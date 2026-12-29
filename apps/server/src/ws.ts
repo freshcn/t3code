@@ -354,6 +354,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReactor.ts";
 import * as SourceControlDiscovery from "./sourceControl/SourceControlDiscovery.ts";
 import * as OtlpEndpointCheck from "./observability/OtlpEndpointCheck.ts";
+import { BoardError } from "@t3tools/contracts/threadBoard";
 import { makeBoardEvaluation } from "./textGeneration/BoardEvaluation.ts";
 import * as TextGenerators from "./textGeneration/TextGenerators.ts";
 import * as SourceControlRepositoryService from "./sourceControl/SourceControlRepositoryService.ts";
@@ -3734,6 +3735,12 @@ const layerWsRpc = (
         });
 
         const evaluateBoard = yield* makeBoardEvaluation;
+        const board = orchestrationEngine.board;
+        const boardAccessError = () =>
+          new BoardError({ code: "disabled", message: "Board access unavailable." });
+        const boardAccess = (yield* SessionStore.SessionStore)
+          .verifyActive(currentSessionId)
+          .pipe(Effect.asVoid, Effect.mapError(boardAccessError));
         const handlers = RemainingWsRpcGroup.of({
           [WS_METHODS.issuesList]: (input) => issues.list(input),
           [WS_METHODS.issuesSummaries]: (input) => issues.summaries(input),
@@ -4499,6 +4506,9 @@ const layerWsRpc = (
           [WS_METHODS.serverRefreshUsageRates]: (_input) => usage.refreshRates,
           [WS_METHODS.serverGetWrappedHistory]: () => wrapped.read(),
           [WS_METHODS.serverCheckOtlpEndpoint]: (input) => otlpEndpointCheck.check(input),
+          [WS_METHODS.boardWatch]: () => board.observe(boardAccess),
+          [WS_METHODS.boardApply]: (input) => board.apply(input, boardAccess),
+          [WS_METHODS.boardInspect]: (input) => board.inspect(input, boardAccess),
           [WS_METHODS.evaluateBoard]: (input) => evaluateBoard(input),
           [WS_METHODS.serverListTextGeneratorModels]: (input) => textGenerators.listModels(input),
           [WS_METHODS.serverPrepareTriage]: (input) => triage.prepare(input),
