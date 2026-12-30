@@ -96,6 +96,7 @@ function useSubmitBoardMove() {
         return false;
     }
     movingCards.add(key);
+    let moved = false;
     try {
       const result = await setGroup({
         environmentId,
@@ -106,17 +107,18 @@ function useSubmitBoardMove() {
           ...(!manual ? { boardPlacement: "migration" as const } : {}),
         },
       });
-      if (result._tag === "Failure") throw result.cause;
-      return true;
+      moved = result._tag === "Success";
     } catch {
+      moved = false;
+    }
+    movingCards.delete(key);
+    if (!moved) {
       toastManager.add({
         type: "error",
         title: gt`Move failed. Check the current group and try again.`,
       });
-      return false;
-    } finally {
-      movingCards.delete(key);
     }
+    return moved;
   };
 }
 
