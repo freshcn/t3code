@@ -1,6 +1,6 @@
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import { NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { ThreadId, CommandId, NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { ThreadGroup } from "./orchestrationV2.ts";
 
 // RPC decoding normally drops unknown keys before checks can see them.
@@ -12,7 +12,9 @@ function strict<S extends Schema.ConstraintDecoder<unknown>>(schema: S) {
 }
 const groupId = ThreadGroup.fields.id;
 const text = Schema.String.check(Schema.isMaxLength(16000));
+export const boardWorkflowName = "t3-board-entry";
 export const BoardRule = Schema.Struct({
+  workflow: Schema.optionalKey(TrimmedNonEmptyString),
   prompt: text,
   condition: text,
   pass: Schema.NullOr(groupId),
@@ -45,7 +47,19 @@ export const BoardConfigV1 = Schema.Struct({
   columns,
 });
 export type BoardConfigV1 = typeof BoardConfigV1.Type;
-export const BoardSnapshot = Schema.Struct({ config: Schema.NullOr(BoardConfigV1) });
+export const BoardSnapshot = Schema.Struct({
+  config: Schema.NullOr(BoardConfigV1),
+  boardPlacementSupported: Schema.optionalKey(Schema.Literal(true)),
+  launchFailures: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        threadId: ThreadId,
+        commandId: CommandId,
+        reason: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+      }),
+    ).check(Schema.isMaxLength(64)),
+  ),
+});
 export type BoardSnapshot = typeof BoardSnapshot.Type;
 export const BoardMembers = Schema.Struct({
   count: NonNegativeInt,

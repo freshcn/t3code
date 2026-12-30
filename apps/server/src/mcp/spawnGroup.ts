@@ -24,6 +24,7 @@ export const joinSpawnGroup = (threads: Threads, threadId: ThreadId, group: Thre
     threadId,
     group,
     expectedGroup: null,
+    boardPlacement: "draft",
   });
 
 /**

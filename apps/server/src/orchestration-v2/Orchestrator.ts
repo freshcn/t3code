@@ -616,7 +616,7 @@ export interface OrchestratorV2DispatchResult {
 export interface OrchestratorV2Shape {
   readonly board: Pick<
     Effect.Success<ReturnType<typeof makeBoard>>,
-    "apply" | "inspect" | "observe"
+    "apply" | "inspect" | "observe" | "connect" | "active" | "column" | "advance" | "release"
   >;
   readonly resumeQueuedRuns: Effect.Effect<number, OrchestratorV2Error>;
   readonly recoverDelegatedTasks: Effect.Effect<void>;
@@ -22056,6 +22056,21 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         );
       }),
     (command) => dispatchWithReceipt(command).pipe(Effect.mapError(boardFailure)),
+    (commandId, threadId) =>
+      commandReceipts.getByCommandId(commandId).pipe(
+        Effect.mapError(boardFailure),
+        Effect.map((receipt) =>
+          Option.isNone(receipt)
+            ? null
+            : receipt.value.threadId === threadId &&
+              receipt.value.commandType === "thread.group.set" &&
+              receipt.value.status === "accepted",
+        ),
+      ),
+    serverSettings.getSettings.pipe(
+      Effect.map((settings) => settings.workflowsEnabled),
+      Effect.mapError(boardFailure),
+    ),
   );
   return OrchestratorV2.of({
     board,
@@ -22120,6 +22135,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
             ? findThread(command.threadId).pipe(Effect.map((t) => t?.group ?? null))
             : Effect.succeed(null),
           run,
+          command,
         )
         .pipe(
           Effect.catchTags({

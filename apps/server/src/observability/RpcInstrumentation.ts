@@ -115,7 +115,6 @@ const RPC_AGGREGATES = {
   [WS_METHODS.serverCheckOtlpEndpoint]: "server",
   [WS_METHODS.serverSetTelemetryTier]: "server",
   [WS_METHODS.serverReportClientError]: "server",
-  [WS_METHODS.evaluateBoard]: "server",
   [WS_METHODS.boardWatch]: "board",
   [WS_METHODS.boardInspect]: "board",
   [WS_METHODS.boardApply]: "board",

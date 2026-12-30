@@ -355,7 +355,6 @@ import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReact
 import * as SourceControlDiscovery from "./sourceControl/SourceControlDiscovery.ts";
 import * as OtlpEndpointCheck from "./observability/OtlpEndpointCheck.ts";
 import { BoardError } from "@t3tools/contracts/threadBoard";
-import { makeBoardEvaluation } from "./textGeneration/BoardEvaluation.ts";
 import * as TextGenerators from "./textGeneration/TextGenerators.ts";
 import * as SourceControlRepositoryService from "./sourceControl/SourceControlRepositoryService.ts";
 import * as SourceControlSignIn from "./sourceControl/SourceControlSignIn.ts";
@@ -3734,7 +3733,6 @@ const layerWsRpc = (
           return yield* mutateProjectWithClone(projectService, projectCloneTracker, mutation);
         });
 
-        const evaluateBoard = yield* makeBoardEvaluation;
         const board = orchestrationEngine.board;
         const boardAccessError = () =>
           new BoardError({ code: "disabled", message: "Board access unavailable." });
@@ -4509,7 +4507,6 @@ const layerWsRpc = (
           [WS_METHODS.boardWatch]: () => board.observe(boardAccess),
           [WS_METHODS.boardApply]: (input) => board.apply(input, boardAccess),
           [WS_METHODS.boardInspect]: (input) => board.inspect(input, boardAccess),
-          [WS_METHODS.evaluateBoard]: (input) => evaluateBoard(input),
           [WS_METHODS.serverListTextGeneratorModels]: (input) => textGenerators.listModels(input),
           [WS_METHODS.serverPrepareTriage]: (input) => triage.prepare(input),
           [WS_METHODS.serverSignalProcess]: (input) => processDiagnostics.signal(input),

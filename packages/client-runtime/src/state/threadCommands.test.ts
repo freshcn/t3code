@@ -487,6 +487,28 @@ describe("remote thread lifecycle commands", () => {
     ["delete", {}, { archivedAt: expect.any(Object), deletedAt: null }],
   ] as const;
 
+  it.effect.each(["draft", "migration"] as const)(
+    "preserves %s placement and expected group through the remote command",
+    (boardPlacement) =>
+      Effect.gen(function* () {
+        const h = yield* makeHarness();
+        h.registry.set(h.snapshotAtom(ENVIRONMENT_ID), SNAPSHOT);
+        const group = { id: "review", name: "Review" };
+        const input = { threadId: THREAD_ID, group, expectedGroup: null, boardPlacement };
+        const result = yield* Effect.forkChild(
+          Effect.exit(
+            h.commands.setGroup.run(h.registry, { environmentId: ENVIRONMENT_ID, input }),
+          ),
+          { startImmediately: true },
+        );
+        const request = yield* Queue.take(h.requests);
+        yield* Deferred.fail(request.reply, new Error("Permission revoked"));
+        expect((yield* Fiber.join(result))._tag).toBe("Failure");
+        expect(h.registry.get(h.visibleAtom)).toBe(SNAPSHOT);
+        expect(request.command).toMatchObject({ type: "thread.group.set", ...input });
+      }),
+  );
+
   it.effect.each(actions)(
     "shows %s before a delayed remote reply and rolls back a rejection",
     ([action, input, expected]) =>

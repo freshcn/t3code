@@ -3,7 +3,7 @@ import { expect, it } from "vite-plus/test";
 import { AuthOrchestrationOperateScope } from "./auth.ts";
 import { CLIENT_GUARDED_RPC_SCOPES } from "./clientRpcPermissions.ts";
 import { WS_METHODS, WsRpcGroup } from "./rpc.ts";
-import { BoardApplyInput, BoardConfigV1 } from "./threadBoard.ts";
+import { BoardApplyInput, BoardConfigV1, BoardSnapshot } from "./threadBoard.ts";
 
 const column = (id: string, pass: string | null) => ({
   group: { id, name: id },
@@ -16,6 +16,7 @@ const config = { version: 1, revision: 1, columns: [a, b, c] };
 const encode = Schema.encodeSync(BoardConfigV1);
 const apply = Schema.decodeUnknownSync(BoardApplyInput);
 const decode = Schema.decodeUnknownSync(BoardConfigV1);
+const decodeSnapshot = Schema.decodeUnknownSync(BoardSnapshot);
 
 it("keeps targets through reorder and rename even with duplicate names", () => {
   const original = decode(config);
@@ -49,4 +50,13 @@ it("requires operate access for the snapshot, member count and edits", () => {
     expect(WsRpcGroup.requests.has(method)).toBe(true);
     expect(CLIENT_GUARDED_RPC_SCOPES[method]).toBe(AuthOrchestrationOperateScope);
   }
+});
+
+it("preserves placement capability and launch failures at the same revision", () => {
+  const snapshot = {
+    config,
+    boardPlacementSupported: true,
+    launchFailures: [{ threadId: "thread", commandId: "move", reason: "rejected" }],
+  };
+  expect(decodeSnapshot(snapshot)).toEqual(snapshot);
 });

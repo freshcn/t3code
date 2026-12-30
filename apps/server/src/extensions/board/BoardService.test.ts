@@ -6,12 +6,12 @@ import * as RpcAuthorization from "../../auth/RpcAuthorization.ts";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { ThreadId } from "@t3tools/contracts/baseSchemas";
+import { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
 import { BoardError } from "@t3tools/contracts/threadBoard";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 import { it, expect } from "@effect/vitest";
-import { makeBoard } from "./BoardService.ts";
+import { makeBoard, type BoardEntry } from "./BoardService.ts";
 
 const group = { id: "a", name: "A" };
 const other = { id: "b", name: "B" };
@@ -201,5 +201,187 @@ it.effect(
           operator[WS_METHODS.boardWatch]({}).pipe(Stream.take(1), Stream.runCollect),
         ),
       ).toMatchObject({ code: "disabled" });
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "only the latest native entry may advance, even after leaving and returning across a restart",
+  () =>
+    Effect.gen(function* () {
+      const dir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+      const threadId = ThreadId.make("task");
+      const entries: BoardEntry[] = [];
+      const moves: string[] = [];
+      const open = makeBoard(
+        dir,
+        Effect.void,
+        () => Effect.succeed([{ id: threadId, group: other }]),
+        (cmd) =>
+          Effect.sync(() => {
+            moves.push(cmd.group!.id);
+          }),
+      );
+      const board = yield* open;
+      yield* board.apply(init);
+      const enter = (key: string, replayed = false) =>
+        board.native(other, Effect.succeed(group), Effect.succeed({ replayed }), {
+          threadId,
+          type: "thread.group.set",
+          commandId: CommandId.make(key),
+        });
+      yield* enter("disabled");
+      yield* board.connect((entry) =>
+        Effect.sync(() => {
+          entries.push(entry);
+        }),
+      );
+
+      yield* enter("one");
+      yield* enter("one", true);
+      yield* board.native(null, Effect.succeed(other), Effect.succeed({}), {
+        threadId,
+        type: "thread.group.set",
+        commandId: CommandId.make("leave"),
+      });
+      yield* enter("two");
+      expect(entries).toHaveLength(2);
+      const after = yield* open;
+      expect(yield* after.advance(entries[0]!, group.id)).toBe(false);
+      yield* after.release(entries[0]!);
+      expect((yield* after.column(entries[1]!))?.group).toEqual(other);
+      expect(yield* after.advance(entries[1]!, group.id)).toBe(true);
+      yield* after.release(entries[1]!);
+      expect(yield* after.advance(entries[1]!, group.id)).toBe(false);
+      expect(moves).toEqual(["a"]);
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect.each(["placement", "rename", "restart", "rejection"])("native entry %s", (scenario) =>
+  Effect.gen(function* () {
+    const dir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+    const threadId = ThreadId.make("task");
+    const open = makeBoard(
+      dir,
+      Effect.void,
+      (id) => Effect.succeed(id === other.id ? [{ id: threadId, group: other }] : []),
+      () => Effect.void,
+    );
+    const board = yield* open;
+    yield* board.apply(init);
+    const entries: BoardEntry[] = [];
+    yield* board.connect((entry) =>
+      Effect.gen(function* () {
+        entries.push(entry);
+        if (scenario === "restart") return yield* Effect.die("lost acknowledgement");
+        if (scenario === "rejection") return yield* Effect.fail("rejected" as const);
+      }),
+    );
+    const move = (key: string, boardPlacement?: "draft" | "migration") =>
+      board.native(other, Effect.succeed(null), Effect.succeed({ replayed: false }), {
+        type: key === "create" ? "thread.create" : "thread.group.set",
+        threadId,
+        commandId: CommandId.make(key),
+        expectedGroup: null,
+        ...(boardPlacement ? { boardPlacement } : {}),
+      });
+    if (scenario === "placement") {
+      yield* move("create");
+      yield* move("draft", "draft");
+      yield* move("migration", "migration");
+      expect(entries).toHaveLength(0);
+      yield* move("board-migrate-forged");
+      expect(entries).toHaveLength(1);
+      return;
+    }
+    yield* move("move");
+    expect(entries).toHaveLength(1);
+    if (scenario === "rename") {
+      yield* board.apply({
+        requestId: "rename",
+        expectedRevision: 1,
+        change: { type: "rename", groupId: "a", name: "new" },
+      });
+      expect((yield* board.column(entries[0]!))?.group).toEqual(other);
+    } else {
+      const reopened = yield* open;
+      yield* reopened.connect((entry) =>
+        Effect.sync(() => {
+          entries.push(entry);
+        }),
+      );
+      if (scenario === "restart") {
+        expect(entries).toEqual([entries[0], entries[0]]);
+      } else {
+        expect(entries).toHaveLength(1);
+        yield* Effect.flip(
+          reopened.native(null, Effect.succeed(other), Effect.fail("conflict"), {
+            type: "thread.group.set",
+            threadId,
+            commandId: CommandId.make("rejected-leave"),
+          }),
+        );
+        expect(
+          yield* reopened.observe(Effect.void).pipe(Stream.take(1), Stream.runCollect),
+        ).toMatchObject([
+          {
+            config: { revision: 1 },
+            launchFailures: [{ threadId, commandId: "move", reason: "rejected" }],
+          },
+        ]);
+        yield* reopened.native(null, Effect.succeed(other), Effect.succeed({ replayed: false }), {
+          type: "thread.group.set",
+          threadId,
+          commandId: CommandId.make("leave"),
+        });
+        expect(
+          yield* reopened.observe(Effect.void).pipe(Stream.take(1), Stream.runCollect),
+        ).toMatchObject([{ launchFailures: [] }]);
+      }
+    }
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect.each([true, false, null])(
+  "staged entry recovers only from an accepted native receipt (%s)",
+  (accepted) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped();
+      const path = (yield* Path.Path).join(dir, "board-v1.json");
+      const threadId = ThreadId.make("task");
+      const commandId = CommandId.make("move");
+      let restarted = false;
+      const entries: BoardEntry[] = [];
+      const open = makeBoard(
+        dir,
+        Effect.void,
+        () => Effect.succeed([{ id: threadId, group: other }]),
+        () => Effect.die("recovery must never dispatch a group change"),
+        (cmd, thread) =>
+          Effect.succeed(restarted && cmd === commandId && thread === threadId ? accepted : null),
+      );
+      const board = yield* open;
+      yield* board.apply(init);
+      const connect = (service: typeof board) =>
+        service.connect((entry) =>
+          Effect.sync(() => {
+            entries.push(entry);
+          }),
+        );
+      yield* connect(board);
+      const staged = yield* board.native(
+        other,
+        Effect.succeed(group),
+        fs.readFileString(path).pipe(Effect.map((contents) => ({ replayed: false, contents }))),
+        { type: "thread.group.set", threadId, commandId },
+      );
+      expect(entries).toHaveLength(1);
+      restarted = true;
+      const initial = entries[0]!;
+      entries.length = 0;
+      yield* fs.writeFileString(path, staged.contents);
+      yield* connect(yield* open);
+      yield* connect(yield* open);
+      expect(entries).toEqual(accepted ? [initial] : []);
     }).pipe(Effect.provide(NodeServices.layer)),
 );

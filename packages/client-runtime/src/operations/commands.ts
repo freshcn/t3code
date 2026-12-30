@@ -183,6 +183,7 @@ export interface SetThreadGroupInput extends ThreadCommandInput {
   readonly group: ThreadGroup | null;
   /** The group the caller saw. A thread that changed group since then rejects the edit. */
   readonly expectedGroup?: ThreadGroup | null;
+  readonly boardPlacement?: "draft" | "migration";
 }
 
 interface StartThreadBootstrap {
@@ -930,6 +931,7 @@ export const setThreadGroup = Effect.fn("EnvironmentCommands.setThreadGroup")(fu
     commandId: yield* allocateCommandId(input),
     threadId: input.threadId,
     group: input.group,
+    ...(input.boardPlacement === undefined ? {} : { boardPlacement: input.boardPlacement }),
     ...(input.expectedGroup === undefined ? {} : { expectedGroup: input.expectedGroup }),
   });
 });

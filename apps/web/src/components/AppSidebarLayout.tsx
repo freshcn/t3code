@@ -13,7 +13,6 @@ import { useLocation, useMatches, useRouter, type AnyRouter } from "@tanstack/re
 
 import { moveWorkspaceFocus, workspaceAreaProps } from "../lib/workspaceFocus";
 import { isCommandPaletteOpen } from "../commandPaletteBus";
-import { BoardWorkflow } from "./BoardWorkflow";
 import { isElectron } from "../env";
 import {
   releaseThreadUndoShortcut,
@@ -532,7 +531,7 @@ export function AppSidebarLayout({
   const [pinned, setPinned] = useLocalStorage("t3:desktop:board-pinned", true, Schema.Boolean);
   const [boardWidth, setBoardWidth] = useLocalStorage("t3:desktop:board-width", 260, Schema.Finite);
   const [switchQuery, setSwitchQuery] = useState("");
-  const [scrollPositions] = useState(() => new Map<number, { left: number; top: number }>());
+  const [scrollPositions] = useState(() => new Map<string, { left: number; top: number }>());
   const narrow = useMediaQuery("(max-width: 767px)");
   const touchOnly = useMediaQuery("(pointer: coarse), (hover: none)");
   const boardAvailable =
@@ -619,7 +618,6 @@ export function AppSidebarLayout({
 
   return (
     <PanelAnimationSuppressionProvider value={panelAnimationsSuppressed}>
-      {boardAvailable && <BoardWorkflow />}
       <SidebarProvider
         className="h-dvh! min-h-0!"
         data-panel-animations={routePanelAnimationsActive ? "true" : "false"}

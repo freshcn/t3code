@@ -41,7 +41,6 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.boardWatch]: AuthOrchestrationOperateScope,
   [WS_METHODS.boardInspect]: AuthOrchestrationOperateScope,
   [WS_METHODS.boardApply]: AuthOrchestrationOperateScope,
-  [WS_METHODS.evaluateBoard]: AuthOrchestrationOperateScope,
   [WS_METHODS.serverListTextGeneratorModels]: AuthSettingsWriteScope,
   [WS_METHODS.serverRefreshProviders]: AuthOrchestrationReadScope,
   [WS_METHODS.pullRequestsRunAction]: AuthSourceControlWriteScope,

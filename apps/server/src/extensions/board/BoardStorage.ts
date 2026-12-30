@@ -1,12 +1,40 @@
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
-import { BoardApplyInput, BoardConfigV1, BoardError } from "@t3tools/contracts/threadBoard";
+import { CommandId, ThreadId } from "@t3tools/contracts/baseSchemas";
+import {
+  BoardSnapshot,
+  BoardApplyInput,
+  BoardConfigV1,
+  BoardError,
+} from "@t3tools/contracts/threadBoard";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
+const entry = Schema.Struct({
+  threadId: ThreadId,
+  commandId: CommandId,
+  groupId: Schema.String,
+  token: Schema.String,
+  revision: Schema.Number,
+  ruleHash: Schema.String,
+  launching: Schema.Boolean,
+});
+export type StoredEntry = typeof entry.Type;
 const stateSchema = Schema.Struct({
   config: BoardConfigV1,
+  intent: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        commandId: CommandId,
+        threadId: ThreadId,
+        next: Schema.NullOr(entry),
+      }),
+    ),
+  ),
+  active: Schema.optionalKey(Schema.Array(entry)),
+  launchFailures: BoardSnapshot.fields.launchFailures,
+  entries: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   pending: Schema.NullOr(
     Schema.Struct({ request: BoardApplyInput, members: Schema.Array(Schema.String) }),
   ),

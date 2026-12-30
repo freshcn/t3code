@@ -29,6 +29,9 @@ import WorkflowRunResultPreviewsMigration from "../persistence/Migrations/131_Wo
 import WorkflowStepMessageMigration from "../persistence/Migrations/182_WorkflowStepMessage.ts";
 import { type AgentResult, WorkflowAgents } from "./WorkflowAgents.ts";
 import * as WorkflowEngine from "./WorkflowEngine.ts";
+import { ThreadId, CommandId } from "@t3tools/contracts/baseSchemas";
+import { boardWorkflowName } from "@t3tools/contracts/threadBoard";
+import { makeBoard } from "../extensions/board/BoardService.ts";
 import * as WorkflowRuntime from "./WorkflowRuntime.ts";
 import * as Workflows from "./Workflows.ts";
 import * as WorkflowStore from "./WorkflowStore.ts";
@@ -104,6 +107,7 @@ const makeFolder = Effect.fn("makeFolder")(function* () {
 /** A folder holding `hold.ts`, and the workflow runtime over it on a fresh database. */
 const setup = Effect.fn("setup")(function* (
   options: {
+    readonly board?: Effect.Success<ReturnType<typeof makeBoard>>;
     readonly wrap?: (fileSystem: FileSystem.FileSystem) => FileSystem.FileSystem;
     readonly agents?: WorkflowAgents["Service"];
     readonly store?: typeof WorkflowStore.layer;
@@ -135,6 +139,7 @@ const setup = Effect.fn("setup")(function* (
     ),
     directory,
     Effect.succeed(true),
+    options.board,
   ).pipe(
     Effect.provideService(
       FileSystem.FileSystem,
@@ -816,5 +821,76 @@ it.effect("an answer reaches its run after the client that sent it disconnects",
       const done = yield* workflows.waitFor(runId, (run) => run.status === "completed");
       assert.equal(done.result, "Yes");
     }).pipe(Effect.scoped, Effect.raceFirst(Effect.forever(TestClock.adjust("1 second"))));
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("board routes a native child result once and rejects incompatible saved rules", () =>
+  Effect.gen(function* () {
+    const dir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+    const threadId = ThreadId.make("source-thread");
+    const group = { id: "review", name: "Review" };
+    const done = { id: "done", name: "Done" };
+    const moves: string[] = [];
+    const board = yield* makeBoard(
+      dir,
+      Effect.void,
+      () => Effect.succeed([{ id: threadId, group }]),
+      (cmd) =>
+        Effect.sync(() => {
+          moves.push(cmd.group!.id);
+        }),
+    );
+    const { runtime } = yield* setup({ board });
+    yield* Effect.gen(function* () {
+      const workflows = yield* Workflows.Workflows;
+      const definitions = yield* WorkflowRuntime.WorkflowDefinitions;
+      const saved = yield* definitions.save(
+        "review.ts",
+        `
+        T3.workflow("review", {
+          version: 1,
+          payload: Schema.Struct({threadId: Schema.String}),
+          returns: Schema.Struct({verdict:Schema.Literals(["PASS","FAIL","PENDING"]),reason:Schema.String})
+        }, ({threadId}) => Effect.succeed({verdict:"PASS",reason:threadId}));
+        T3.workflow("wrong", {version:1,payload:Schema.Struct({threadId:Schema.String}),returns:Schema.String}, () => Effect.succeed("FAIL"));
+      `,
+      );
+      assert.isTrue(saved.changed, JSON.stringify(saved.problems));
+      const bind = (workflow: string) =>
+        board.apply({
+          requestId: workflow,
+          expectedRevision: 0,
+          change: {
+            type: "init",
+            columns: [
+              { group, rule: { workflow, prompt: "", condition: "", pass: done.id, fail: null } },
+              { group: done },
+            ],
+          },
+        });
+      for (const name of ["hold", "wrong", "missing", boardWorkflowName]) {
+        assert.equal((yield* Effect.flip(bind(name))).code, "invalid");
+      }
+      yield* bind("review");
+      const enter = (replayed: boolean) =>
+        board.native(group, Effect.succeed(null), Effect.succeed({ replayed }), {
+          type: "thread.group.set",
+          threadId,
+          commandId: CommandId.make("review-entry"),
+        });
+      yield* enter(false);
+      yield* enter(true);
+      const roots = (yield* workflows.list()).filter((run) => run.workflow === boardWorkflowName);
+      assert.lengthOf(roots, 1);
+      const root = yield* workflows.waitFor(
+        roots[0]!.runId,
+        (run) => run.status !== "running" && run.status !== "waiting",
+      );
+      assert.equal(root.status, "completed", root.detail ?? "");
+      const children = (yield* workflows.list()).filter((run) => run.parentRunId === root.runId);
+      assert.lengthOf(children, 1);
+      assert.deepStrictEqual(children[0]!.result, { verdict: "PASS", reason: threadId });
+      assert.deepStrictEqual(moves, [done.id]);
+    }).pipe(Effect.provide(runtime));
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

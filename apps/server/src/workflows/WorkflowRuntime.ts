@@ -29,6 +29,7 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
+import { OrchestratorV2, type OrchestratorV2Shape } from "../orchestration-v2/Orchestrator.ts";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
@@ -360,6 +361,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
   >,
   where: string,
   kept: Effect.Effect<boolean>,
+  board?: OrchestratorV2Shape["board"],
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -515,11 +517,19 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
       ? ({ definitions: definitions.success, helpers } as const)
       : ({ problem: { ...twice.problem, file: name }, helpers } as const);
   });
+  const extension = board
+    ? yield* Effect.promise(() => import("../extensions/board/BoardWorkflow.ts"))
+    : undefined;
+  const builtins = (definitions: ReadonlyArray<WorkflowDefinition>) =>
+    board && extension ? [extension.boardWorkflow(board, definitions)] : [];
   /** What would run with these files, in the folder's order. */
   const gathered = (files: ReadonlyMap<string, ReadonlyArray<WorkflowDefinition>>) =>
     [...files]
       .toSorted(([left], [right]) => left.localeCompare(right))
-      .map(([name, definitions]) => ({ name, definitions }));
+      .map(([name, definitions]) => ({ name, definitions }))
+      .concat(
+        board ? [{ name: "<board>", definitions: builtins([...files.values()].flat()) }] : [],
+      );
 
   // Set once `reload` exists, which it schedules again; the indirection keeps its type inferred.
   let retryLater: Effect.Effect<void> = Effect.void;
@@ -660,7 +670,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
 
   yield* lock.withPermits(1)(reload());
   // No file defines anything yet, though runs kept from before may still be read.
-  if (!(yield* Deferred.isDone(ready))) yield* boot([]);
+  if (!(yield* Deferred.isDone(ready))) yield* boot(builtins([]));
 
   // The folder, not a file: an editor that saves by renaming replaces the file it was watching.
   // Its subfolders too, where shared helpers live, so a helper edit alone reaches the rescan.
@@ -864,6 +874,7 @@ export const make = Effect.fn("WorkflowRuntime.make")(function* <E, R>(
     return yield* taken(name);
   });
 
+  if (board && extension) yield* extension.connectBoard(board, service, () => running);
   return Context.make(Workflows.Workflows, service).pipe(
     Context.add(
       WorkflowDefinitions,
@@ -1093,6 +1104,7 @@ export const layer = Layer.effectContext(
     const config = yield* ServerConfig.ServerConfig;
     const forge = Layer.succeed(WorkflowForge.WorkflowForge, yield* WorkflowForge.WorkflowForge);
     const sql = yield* SqlClient.SqlClient;
+    const { board } = yield* OrchestratorV2;
     const settings = yield* ServerSettings.ServerSettingsService;
     const where = Option.getOrElse(override, () => config.workflowsDir);
     const changes = yield* settings.subscribeChanges;
@@ -1110,6 +1122,7 @@ export const layer = Layer.effectContext(
           Effect.map((rows) => rows.length > 0),
           Effect.orElseSucceed(() => true),
         ),
+        board,
       ),
       where,
     );

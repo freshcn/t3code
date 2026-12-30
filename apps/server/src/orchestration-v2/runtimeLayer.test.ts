@@ -3239,6 +3239,91 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
     }),
   );
 
+  it.effect("launches once for native group entry after silent draft placement and migration", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const settings = yield* ServerSettings.ServerSettingsService;
+      yield* settings.updateSettings({ threadGroupsEnabled: true, workflowsEnabled: true });
+      const group = { id: "review", name: "Review" };
+      const projectId = ProjectId.make("project-board-entry");
+      const threadId = ThreadId.make("thread-board-entry");
+      yield* seedProject({
+        projectId,
+        title: "Board",
+        workspaceRoot: "/board",
+        defaultModelSelection: null,
+        createdAt: "2026-09-07T00:00:00.000Z",
+      });
+      const launches: ThreadId[] = [];
+      const connect = orchestrator.board.connect(({ threadId }) =>
+        Effect.sync(() => {
+          launches.push(threadId);
+        }),
+      );
+      yield* orchestrator.board.apply({
+        requestId: "init-entry",
+        expectedRevision: 0,
+        change: {
+          type: "init",
+          columns: [
+            {
+              group,
+              rule: {
+                prompt: "Review",
+                condition: "",
+                pass: null,
+                fail: null,
+              },
+            },
+          ],
+        },
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.create",
+        createdBy: "user",
+        creationSource: "web",
+        commandId: CommandId.make("create-entry"),
+        threadId,
+        projectId,
+        title: "Review",
+        modelSelection,
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        branch: null,
+        worktreePath: null,
+      });
+      const enter = (id: string, placement?: "draft" | "migration") =>
+        orchestrator.dispatch({
+          type: "thread.group.set",
+          threadId,
+          group,
+          expectedGroup: null,
+          commandId: CommandId.make(id),
+          ...(placement ? { boardPlacement: placement } : {}),
+        });
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* connect;
+          for (const placement of ["draft", "migration"] as const) {
+            yield* enter(placement, placement);
+            yield* orchestrator.dispatch({
+              type: "thread.group.set",
+              threadId,
+              group: null,
+              expectedGroup: group,
+              commandId: CommandId.make("leave-" + placement),
+            });
+          }
+          assert.deepEqual(launches, []);
+          yield* enter("native-entry");
+          yield* enter("native-entry");
+        }),
+      );
+      yield* Effect.scoped(connect);
+      assert.deepEqual(launches, [threadId]);
+      assert.deepEqual((yield* orchestrator.getThreadProjection(threadId)).thread.group, group);
+    }).pipe(Effect.provide(Layer.fresh(layerTest))),
+  );
   it.effect("board edits include grouped archived and snoozed members and reject late joins", () =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;

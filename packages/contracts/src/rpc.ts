@@ -65,7 +65,6 @@ import {
   IsoDateTime,
   NonNegativeInt,
   ProjectId,
-  RunId,
   ThreadId,
   TrimmedNonEmptyString,
   TurnItemId,
@@ -198,7 +197,6 @@ import {
   VcsStatusSubscriptionInput,
   VcsRefreshStatusResponse,
   VcsStatusStreamEvent,
-  TextGenerationError,
 } from "./git.ts";
 import {
   ReviewBranchCommitsInput,
@@ -717,7 +715,6 @@ export const WS_METHODS = {
   boardWatch: "board.watch",
   boardInspect: "board.inspect",
   boardApply: "board.apply",
-  evaluateBoard: "server.evaluateBoard",
   serverListTextGeneratorModels: "server.listTextGeneratorModels",
   serverPrepareTriage: "server.prepareTriage",
   serverSignalProcess: "server.signalProcess",
@@ -1385,21 +1382,6 @@ const WsBoardApplyRpc = Rpc.make(WS_METHODS.boardApply, {
   payload: BoardApplyInput,
   success: BoardConfigV1,
   error: Schema.Union([BoardError, EnvironmentAuthorizationError]),
-});
-
-const WsEvaluateBoardRpc = Rpc.make(WS_METHODS.evaluateBoard, {
-  payload: Schema.Struct({
-    threadId: ThreadId,
-    runId: RunId,
-    condition: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(16000)),
-  }),
-  success: Schema.NullOr(
-    Schema.Struct({
-      verdict: Schema.Literals(["PASS", "FAIL", "PENDING"]),
-      reason: Schema.String,
-    }),
-  ),
-  error: Schema.Union([TextGenerationError, EnvironmentAuthorizationError]),
 });
 
 const WsServerListTextGeneratorModelsRpc = Rpc.make(WS_METHODS.serverListTextGeneratorModels, {
@@ -2950,7 +2932,6 @@ export const WsRpcGroup = RpcGroup.make(
   WsBoardWatchRpc,
   WsBoardInspectRpc,
   WsBoardApplyRpc,
-  WsEvaluateBoardRpc,
   WsServerListTextGeneratorModelsRpc,
   WsServerPrepareTriageRpc,
   WsServerGetUsageSummaryRpc,

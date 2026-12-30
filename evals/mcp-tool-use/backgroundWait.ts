@@ -92,6 +92,11 @@ export const makeBackgroundWait = Effect.fn("evaluateMcpToolUse.makeBackgroundWa
               apply: () => Effect.die("Unexpected board update"),
               inspect: () => Effect.die("Unexpected board inspection"),
               observe: () => Stream.die("Unexpected board subscription"),
+              connect: () => Effect.die("Unexpected board connect"),
+              active: () => Effect.die("Unexpected board active"),
+              column: () => Effect.die("Unexpected board column"),
+              advance: () => Effect.die("Unexpected board advance"),
+              release: () => Effect.die("Unexpected board release"),
             },
             getThreadRecords: () =>
               Effect.succeed({

@@ -1,10 +1,17 @@
-import { AuthSettingsWriteScope } from "@t3tools/contracts/auth";
-import { useEnvironmentScope, readEnvironmentScope } from "../state/session";
+import { Link } from "@tanstack/react-router";
+import type { BoardSourceState } from "../state/boardSources";
+
+import { AuthOrchestrationOperateScope, AuthSettingsWriteScope } from "@t3tools/contracts/auth";
+import {
+  useEnvironmentScope,
+  useEnvironmentScopeDenied,
+  readEnvironmentScope,
+} from "../state/session";
 import { useState, useRef, type ReactNode } from "react";
 import { useGT } from "gt-react";
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
-import type { BoardConfigV1, BoardChange } from "@t3tools/contracts/threadBoard";
+import type { BoardConfigV1, BoardSnapshot, BoardChange } from "@t3tools/contracts/threadBoard";
 import {
   initialBoard,
   legacyBoardColumns,
@@ -15,7 +22,7 @@ import { serverEnvironment } from "../state/server";
 import { useAtomCommand } from "../state/use-atom-command";
 import { randomUUID } from "../lib/utils";
 import { readLocalStorageValue } from "../hooks/useLocalStorage";
-import { boardKey } from "./BoardWorkflow";
+import { boardKey } from "./BoardGroups";
 import { Button } from "./ui/button";
 import {
   Dialog,
@@ -32,6 +39,8 @@ export type SharedBoard = {
   config: BoardConfigV1;
   apply: (change: BoardChange) => Promise<boolean>;
   busy: boolean;
+  placementSupported: boolean;
+  failures: NonNullable<BoardSnapshot["launchFailures"]>;
 };
 type Props = {
   environmentId: EnvironmentId;
@@ -45,6 +54,7 @@ export function BoardAccess(props: Props) {
   const settings = useAtomValue(serverEnvironment.settingsValueAtom(environmentId));
   const connected = useConnectedEnvironmentIds().includes(environmentId);
   const allowed = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
+  const denied = useEnvironmentScopeDenied(environmentId, AuthOrchestrationOperateScope);
   const operate = useAtomValue(serverEnvironment.boardApply.permissionAtom(environmentId));
   const gt = useGT();
   if (connected && settings?.threadGroupsEnabled && operate)
@@ -54,7 +64,7 @@ export function BoardAccess(props: Props) {
       {fallback}
       {!connected ? (
         <p role="status">{gt`Disconnected. Reconnect to use the board.`}</p>
-      ) : !settings ? (
+      ) : !settings || (settings.threadGroupsEnabled && !operate && !denied) ? (
         <p role="status">{gt`Loading`}</p>
       ) : settings.threadGroupsEnabled ? (
         <p>{gt`Read only. View your threads in the sidebar.`}</p>
@@ -153,7 +163,15 @@ function BoardSubscription({ environmentId, children, fallback }: Props) {
     }
     return true;
   }
-  if (config) return children({ environmentId, config, busy, apply });
+  if (config)
+    return children({
+      environmentId,
+      config,
+      busy,
+      apply,
+      placementSupported: snapshot.value.boardPlacementSupported === true,
+      failures: snapshot.value.launchFailures ?? [],
+    });
   const legacy = readLocalStorageValue(boardKey, initialBoard, ThreadBoard);
   const columns = legacyBoardColumns(legacy, (i) => gt`Column ${{ number: i + 1 }}`);
   return (
@@ -165,6 +183,60 @@ function BoardSubscription({ environmentId, children, fallback }: Props) {
         disabled={busy}
         onClick={() => void apply({ type: "init", columns })}
       >{gt`Create shared board`}</Button>
+    </div>
+  );
+}
+
+export function BoardSourceNotice({
+  source,
+  label,
+  only,
+}: {
+  source: BoardSourceState;
+  label: string;
+  only: () => void;
+}) {
+  const gt = useGT();
+  if (source.status === "ready")
+    return (
+      <BoardLaunchFailures
+        label={label}
+        environmentId={source.environmentId}
+        failures={source.failures}
+      />
+    );
+  const reason = {
+    offline: gt`Disconnected. Reconnect to use the board.`,
+    loading: gt`Loading`,
+    disabled: gt`Thread groups are disabled.`,
+    readonly: gt`Read only. View your threads in the sidebar.`,
+    uninitialized: gt`Shared board not created yet.`,
+    error: gt`Board unavailable. Check the server version and reconnect.`,
+  }[source.status];
+  return (
+    <div role="status" className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+      <bdi>{label}</bdi> · {reason}
+      <Button variant="outline" size="compact" onClick={only}>{gt`Only this environment`}</Button>
+    </div>
+  );
+}
+
+export function BoardLaunchFailures({
+  environmentId,
+  failures,
+  label,
+}: Pick<SharedBoard, "environmentId" | "failures"> & { label: string }) {
+  const gt = useGT();
+  if (!failures.length) return null;
+  return (
+    <div role="alert" className="text-xs text-destructive">
+      <bdi>{label}</bdi> · {gt`Thread moved, but the workflow did not start.`} (
+      {new Set(failures.map((f) => f.commandId)).size}) ·{" "}
+      <Link
+        className="underline"
+        to="/workflows"
+        search={{ env: environmentId }}
+      >{gt`View runs`}</Link>
     </div>
   );
 }

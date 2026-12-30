@@ -8,6 +8,18 @@ Use a **scheduled task** for a single prompt on a timer or webhook; use a **work
 
 Turn on **Settings → Labs → Workflows** on the server that will run them (or set `"workflowsEnabled": true` in `~/.t3/userdata/settings.json` on headless servers). Existing runs pause while disabled and resume when re-enabled.
 
+## Start a workflow by moving a thread
+
+On a server with **Thread groups** and **Workflows** enabled, open **Task board** on desktop or web and choose **Column workflow** from a column menu. Enter a prompt to continue the same thread, or select a workflow that accepts `{ threadId }`. Clear the prompt and condition in entry prompt mode and save to remove the rule.
+
+To see several servers together, open the environment picker, select the environments or **All environments**, and choose **Apply**. Columns with the same name appear together. Each thread keeps its own server and rules. A destination is unavailable if that server lacks the column. Choose **Only this environment** to edit columns or resolve duplicate names.
+
+Moving a thread into that group starts a run on the server, even when the board is closed. On mobile, use [the thread group menu](./thread-sidebar.md#thread-groups-beta). Empty groups and groups with only settled threads may be missing from the menu. Creating a new group with the same name gives it a different identity and does not trigger the rule.
+
+Creating a thread in a group, placing a draft after its first message, importing an old board, renaming a group, or choosing the current group again does not start a run. Turning Workflows back on does not replay moves made while it was off. If a launch fails, the thread stays where you moved it. Check **Open workflows** for an existing run before moving the thread out and back to start another one.
+
+For automatic moves, set a success condition or have the selected workflow return `{ verdict, reason }`. Use `"PASS"` or `"FAIL"` to follow the corresponding destination and `"PENDING"` to stay put. The reason is a string. A chain stops before revisiting a column. Moving a thread manually supersedes the previous run’s routing decision. To stop ongoing work, cancel the run in **Open workflows**.
+
 ## Create a workflow
 
 Place `.ts` files in `~/.t3/workflows/` (or the path in `T3CODE_WORKFLOWS`). The server watches the folder and hot-reloads valid edits.

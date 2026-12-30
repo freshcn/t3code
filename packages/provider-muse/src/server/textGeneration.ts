@@ -27,7 +27,6 @@ import {
   generatedThreadTitle,
   investigationUnsupported,
   timeoutResponse,
-  boardEvaluationRequest,
   TranscriptionPostProcessingOutput,
 } from "@t3tools/provider-core/server/textGenerationOperations";
 import {
@@ -402,7 +401,6 @@ export const makeMuseTextGeneration = Effect.fn("makeMuseTextGeneration")(functi
   const generateReviewGuide: ProviderTextGeneration["generateReviewGuide"] = () =>
     Effect.fail(investigationUnsupported("generateReviewGuide", "Muse Code"));
   return {
-    evaluateBoard: (input) => runMuseJson(boardEvaluationRequest(input)),
     generateCommitMessage,
     generatePrContent,
     generateBranchName,

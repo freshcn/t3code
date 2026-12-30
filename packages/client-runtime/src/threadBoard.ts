@@ -2,7 +2,7 @@ import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import type { ThreadGroup } from "@t3tools/contracts/orchestrationV2";
 import type { BoardColumn, BoardConfigV1 } from "@t3tools/contracts/threadBoard";
 import * as Hash from "effect/Hash";
-export { boardStepCurrent, commitBoardMove } from "./state/threadBoard.ts";
+
 import * as Schema from "effect/Schema";
 import { scopeThreadRef, scopedThreadKey } from "./environment/index.ts";
 import type { EnvironmentThreadShell } from "./state/models.ts";
@@ -14,6 +14,7 @@ import {
 } from "./state/threadStatus.ts";
 
 const ColumnRule = Schema.Struct({
+  workflow: Schema.optionalKey(Schema.String),
   prompt: Schema.String,
   condition: Schema.String,
   pass: Schema.Number,
@@ -22,29 +23,9 @@ const ColumnRule = Schema.Struct({
 export type ColumnRule = typeof ColumnRule.Type;
 export const emptyRule: ColumnRule = { prompt: "", condition: "", pass: -1, fail: -1 };
 
-const BoardJob = Schema.Struct({
-  entryId: Schema.optional(Schema.Number),
-  path: Schema.Array(Schema.Number),
-  stage: Schema.Literals(["prompt", "judge"]),
-  messageId: Schema.optional(Schema.String),
-  previousRun: Schema.optional(Schema.String),
-});
-export type BoardJob = typeof BoardJob.Type;
-
 export const ThreadBoard = Schema.Struct({
-  entrySequence: Schema.optional(Schema.Number),
-  checks: Schema.optional(
-    Schema.Record(
-      Schema.String,
-      Schema.Struct({
-        runId: Schema.String,
-        verdict: Schema.Literals(["PASS", "FAIL", "PENDING"]),
-        reason: Schema.String,
-      }),
-    ),
-  ),
   rules: Schema.optional(Schema.Record(Schema.String, ColumnRule)),
-  jobs: Schema.optional(Schema.Record(Schema.String, BoardJob)),
+
   collapsed: Schema.optional(Schema.Array(Schema.Number)),
   vertical: Schema.optional(Schema.Boolean),
   order: Schema.optional(Schema.Array(Schema.Number)),
@@ -160,85 +141,6 @@ export function boardColumns(
   return { columns: columnOrder(board).map((index) => columns[index]!), counts, settled };
 }
 
-function setBoardJob(board: ThreadBoard, key: string, job?: BoardJob): ThreadBoard {
-  const jobs = { ...board.jobs };
-  if (job) jobs[key] = job;
-  else delete jobs[key];
-  return { ...board, jobs };
-}
-
-export function boardEntryPrompt(rule: ColumnRule, label: string, guidance: string) {
-  return rule.condition
-    ? `${rule.prompt}\n\n${label}\n${rule.condition}\n\n${guidance}`
-    : rule.prompt;
-}
-
-export function boardBlocked(thread: EnvironmentThreadShell) {
-  return Boolean(
-    thread.archivedAt ||
-    thread.hasPendingApprovals ||
-    thread.hasPendingUserInput ||
-    thread.remoteWorking ||
-    thread.pendingBackgroundTasks.length ||
-    thread.runningSubagentCount ||
-    thread.hasActionableProposedPlan ||
-    thread.goal?.status === "active",
-  );
-}
-
-export function moveCard(
-  board: ThreadBoard,
-  key: string,
-  index: number,
-  path: readonly number[] = [],
-): ThreadBoard {
-  if ((board.positions[key] ?? 0) === index) return board;
-  return enterColumn(board, key, index, path);
-}
-
-function enterColumn(
-  board: ThreadBoard,
-  key: string,
-  index: number,
-  path: readonly number[],
-): ThreadBoard {
-  if (board.names[index] === undefined) return board;
-  const positions = { ...board.positions };
-  if (index === 0) delete positions[key];
-  else positions[key] = index;
-  const checks = { ...board.checks };
-  delete checks[key];
-  const rule = board.rules?.[index];
-  return setBoardJob(
-    { ...board, positions, checks, entrySequence: (board.entrySequence ?? 0) + 1 },
-    key,
-    rule && !path.includes(index)
-      ? {
-          entryId: (board.entrySequence ?? 0) + 1,
-          path: [...path, index],
-          stage: rule.prompt ? "prompt" : "judge",
-        }
-      : undefined,
-  );
-}
-
-export function finishBoardStep(
-  board: ThreadBoard,
-  key: string,
-  check: NonNullable<ThreadBoard["checks"]>[string],
-): ThreadBoard {
-  const job = board.jobs?.[key];
-  const rule = board.rules?.[board.positions[key] ?? 0];
-  if (!job || !rule) return board;
-  const target = check.verdict === "PASS" ? rule.pass : check.verdict === "FAIL" ? rule.fail : -1;
-  const next =
-    check.verdict === "PENDING"
-      ? setBoardJob(board, key, { ...job, stage: "judge", previousRun: check.runId })
-      : target < 0 || job.path.includes(target)
-        ? setBoardJob(board, key, undefined)
-        : moveCard(board, key, target, job.path);
-  return { ...next, checks: { ...next.checks, [key]: check } };
-}
 export function legacyBoardId(board: ThreadBoard, index: number) {
   return `legacy_${index}_${Hash.string(board.names[index]!.trim()).toString(36)}`;
 }
@@ -308,3 +210,14 @@ export function projectThreadBoard(
     order: Array.from({ length: config.columns.length + 1 }, (_, index) => index),
   };
 }
+export {
+  boardDestination,
+  type BoardDestination,
+  BoardScope,
+  BoardLayout,
+  type BoardLane,
+  type BoardProjection,
+  type BoardSource,
+  projectAggregateBoard,
+  resolveBoardScope,
+} from "./aggregateBoard.ts";
